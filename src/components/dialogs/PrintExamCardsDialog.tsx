@@ -93,6 +93,20 @@ export const PrintExamCardsDialog = ({
   const [isPreparingPrint, setIsPreparingPrint] = useState(false);
   const [credSaveNotice, setCredSaveNotice] = useState<string | null>(null);
   const qrCacheRef = useRef<Map<string, string>>(new Map());
+  const originalTitleRef = useRef<string | null>(null);
+
+  const restoreDocumentTitle = () => {
+    if (originalTitleRef.current !== null) {
+      document.title = originalTitleRef.current;
+      originalTitleRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      restoreDocumentTitle();
+    };
+  }, []);
 
   const getStudentQrText = (st: StudentData) => {
     const isExamCred = credentialMode === "exam";
@@ -228,23 +242,93 @@ export const PrintExamCardsDialog = ({
     }
   }, [selectedStudentIds, filterClassId, isOpen]);
 
-  // Kelas bawaan untuk mode per kelas: kelas pertama yang tersedia
-  useEffect(() => {
-    if (!targetClassId && classes.length > 0) {
-      setTargetClassId(classes[0].id);
-    }
-  }, [classes, targetClassId]);
+  // Urutkan daftar kelas A-Z dengan pengurutan numerik alami (mis. X-1, X-2, X-10).
+  const sortedClasses = useMemo(() => {
+    return [...classes].sort((a, b) =>
+      String(a.name || "").trim().localeCompare(String(b.name || "").trim(), "id", {
+        numeric: true,
+        sensitivity: "base",
+      })
+    );
+  }, [classes]);
 
-  // Filter daftar siswa
+  // Kelas bawaan untuk mode per kelas: kelas pertama sesuai urutan abjad
+  useEffect(() => {
+    if (!targetClassId && sortedClasses.length > 0) {
+      setTargetClassId(sortedClasses[0].id);
+    }
+  }, [sortedClasses, targetClassId]);
+
+  // Filter & urutkan daftar siswa A-Z sesuai abjad nama di kartu
   const studentsToPrint = useMemo(() => {
+    let filtered = students;
     if (printScope === "selected" && selectedStudentIds.length > 0) {
-      return students.filter(s => selectedStudentIds.includes(s.id));
+      filtered = students.filter(s => selectedStudentIds.includes(s.id));
+    } else if (printScope === "class" && targetClassId) {
+      filtered = students.filter(s => s.classId === targetClassId);
     }
+
+    const classNameMap = new Map(sortedClasses.map(c => [c.id, c.name || ""]));
+    return [...filtered].sort((a, b) => {
+      const nameCmp = String(a.name || "").trim().localeCompare(String(b.name || "").trim(), "id", {
+        numeric: true,
+        sensitivity: "base",
+      });
+      if (nameCmp !== 0) return nameCmp;
+
+      const classA = classNameMap.get(a.classId) || a.className || "";
+      const classB = classNameMap.get(b.classId) || b.className || "";
+      const classCmp = String(classA).trim().localeCompare(String(classB).trim(), "id", {
+        numeric: true,
+        sensitivity: "base",
+      });
+      if (classCmp !== 0) return classCmp;
+
+      return String(a.examNumber || a.nisn || "").localeCompare(String(b.examNumber || b.nisn || ""), "id", {
+        numeric: true,
+        sensitivity: "base",
+      });
+    });
+  }, [students, printScope, selectedStudentIds, targetClassId, sortedClasses]);
+
+  const sanitizeFileNamePart = (value: string) =>
+    value
+      .replace(/[\\/:*?"<>|]+/g, "-")
+      .replace(/\s+/g, " ")
+      .trim();
+
+  // Nama dokumen saat Cetak / Save as PDF langsung mengikuti kelas yang dicetak.
+  const printDocumentTitle = useMemo(() => {
     if (printScope === "class" && targetClassId) {
-      return students.filter(s => s.classId === targetClassId);
+      const cls = sortedClasses.find((c) => c.id === targetClassId);
+      const clsName = sanitizeFileNamePart(cls?.name || "");
+      if (clsName) return `Kartu Ujian ${clsName}`;
     }
-    return students;
-  }, [students, printScope, selectedStudentIds, targetClassId]);
+
+    if (printScope === "selected" && studentsToPrint.length > 0) {
+      const classNames = Array.from(
+        new Set(
+          studentsToPrint
+            .map((s) => {
+              const cls = sortedClasses.find((c) => c.id === s.classId);
+              return sanitizeFileNamePart(cls?.name || s.className || "");
+            })
+            .filter(Boolean)
+        )
+      );
+      if (studentsToPrint.length === 1) {
+        const stName = sanitizeFileNamePart(studentsToPrint[0].name || "");
+        const clsSuffix = classNames[0] ? ` - ${classNames[0]}` : "";
+        if (stName) return `Kartu Ujian ${stName}${clsSuffix}`;
+      }
+      if (classNames.length === 1) {
+        return `Kartu Ujian ${classNames[0]}`;
+      }
+      return "Kartu Ujian Siswa Terpilih";
+    }
+
+    return "Kartu Ujian Semua Kelas";
+  }, [printScope, targetClassId, sortedClasses, studentsToPrint]);
 
   const missingCredsCount = useMemo(() => {
     return studentsToPrint.filter(s => !s.examUsername || !s.examPassword).length;
@@ -509,7 +593,15 @@ export const PrintExamCardsDialog = ({
     return null;
   };
 
-  // 🖨️ FUNGSI CETAK BULLETPROOF VIA ISOLATED IFRAME
+  const escapeHtml = (raw: string) =>
+    raw
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+
+  // FUNGSI CETAK BULLETPROOF VIA ISOLATED IFRAME
   const handlePrint = async () => {
     if (isPreparingPrint) return;
     setIsPreparingPrint(true);
@@ -541,9 +633,19 @@ export const PrintExamCardsDialog = ({
       // Tunggu React me-mount print payload DOM (karena isPreparingPrint = true)
       await new Promise(r => setTimeout(r, 120));
 
+      const applyPrintDocumentTitle = () => {
+        if (originalTitleRef.current === null) {
+          originalTitleRef.current = document.title;
+        }
+        document.title = printDocumentTitle;
+      };
+
       const printArea = document.getElementById("anbk-print-payload-hidden");
       if (!printArea) {
+        applyPrintDocumentTitle();
+        window.addEventListener("afterprint", restoreDocumentTitle, { once: true });
         window.print();
+        setTimeout(restoreDocumentTitle, 120000);
         return;
       }
 
@@ -558,7 +660,13 @@ export const PrintExamCardsDialog = ({
 
       const doc = iframe.contentWindow?.document;
       if (!doc) {
+        if (document.body.contains(iframe)) {
+          document.body.removeChild(iframe);
+        }
+        applyPrintDocumentTitle();
+        window.addEventListener("afterprint", restoreDocumentTitle, { once: true });
         window.print();
+        setTimeout(restoreDocumentTitle, 120000);
         return;
       }
 
@@ -567,7 +675,7 @@ export const PrintExamCardsDialog = ({
       <!DOCTYPE html>
       <html>
         <head>
-          <title>Kartu Peserta Ujian - ${examTitle}</title>
+          <title>${escapeHtml(printDocumentTitle)}</title>
           <meta charset="utf-8" />
           <style>
             @page {
@@ -632,13 +740,25 @@ export const PrintExamCardsDialog = ({
       doc.close();
 
       setTimeout(() => {
-        iframe.contentWindow?.focus();
-        iframe.contentWindow?.print();
-        setTimeout(() => {
+        let cleaned = false;
+        const cleanupPrintFrame = () => {
+          if (cleaned) return;
+          cleaned = true;
+          restoreDocumentTitle();
+          window.removeEventListener("afterprint", cleanupPrintFrame);
+          iframe.contentWindow?.removeEventListener("afterprint", cleanupPrintFrame);
           if (document.body.contains(iframe)) {
             document.body.removeChild(iframe);
           }
-        }, 3000);
+        };
+
+        // Browser berbasis Chromium mengambil nama file PDF default dari document.title tab induk.
+        applyPrintDocumentTitle();
+        window.addEventListener("afterprint", cleanupPrintFrame, { once: true });
+        iframe.contentWindow?.addEventListener("afterprint", cleanupPrintFrame, { once: true });
+        iframe.contentWindow?.focus();
+        iframe.contentWindow?.print();
+        setTimeout(cleanupPrintFrame, 120000);
       }, 400);
     } finally {
       setIsPreparingPrint(false);
@@ -1208,7 +1328,7 @@ export const PrintExamCardsDialog = ({
                     onChange={(e) => setTargetClassId(e.target.value)}
                     className="h-9 text-xs bg-white dark:bg-neutral-850 border border-neutral-200 dark:border-neutral-800 text-neutral-900 dark:text-neutral-100 rounded-lg shadow-2xs font-medium cursor-pointer"
                   >
-                    {classes.map((cls) => {
+                    {sortedClasses.map((cls) => {
                       const count = students.filter(s => s.classId === cls.id).length;
                       return (
                         <option key={cls.id} value={cls.id}>
