@@ -16,7 +16,7 @@ onBootstrap((e) => {
             "examUsername",
             "examPassword"
         ];
-        
+
         for (let i = 0; i < requiredCols.length; i++) {
             const colName = requiredCols[i];
             try {
@@ -46,9 +46,9 @@ onBootstrap((e) => {
             for (let i = 0; i < perfIndexes.length; i++) {
                 try {
                     db.newQuery(perfIndexes[i]).execute();
-                } catch (_) {}
+                } catch (_) { }
             }
-        } catch (_) {}
+        } catch (_) { }
 
         try {
             const collection = $app.findCollectionByNameOrId("students");
@@ -73,14 +73,72 @@ onBootstrap((e) => {
             // Notice only
         }
 
+        const ensureCollectionFieldsSql = (colName, defs) => {
+            try {
+                const cRow = new DynamicModel({ fields: "" });
+                db.newQuery("SELECT fields FROM _collections WHERE name = {:n}").bind({ n: colName }).one(cRow);
+                if (!cRow.fields) return false;
+                const curFields = JSON.parse(cRow.fields);
+                let changed = false;
+                for (let i = 0; i < defs.length; i++) {
+                    const def = defs[i];
+                    let exists = false;
+                    for (let j = 0; j < curFields.length; j++) {
+                        if (curFields[j].name === def.name) { exists = true; break; }
+                    }
+                    if (!exists) {
+                        if (def.type === "bool") {
+                            curFields.push({
+                                hidden: false,
+                                id: "bool_" + def.name,
+                                name: def.name,
+                                presentable: false,
+                                required: false,
+                                system: false,
+                                type: "bool"
+                            });
+                        } else {
+                            curFields.push({
+                                autogeneratePattern: "",
+                                hidden: false,
+                                id: "text_" + def.name,
+                                max: def.max || 0,
+                                min: 0,
+                                name: def.name,
+                                pattern: "",
+                                presentable: false,
+                                required: false,
+                                system: false,
+                                type: "text"
+                            });
+                        }
+                        changed = true;
+                    }
+                }
+                if (changed) {
+                    db.newQuery("UPDATE _collections SET fields = {:f} WHERE name = {:n}")
+                        .bind({ f: JSON.stringify(curFields), n: colName }).execute();
+                    try {
+                        if (typeof $app.reloadCachedCollections === "function") {
+                            $app.reloadCachedCollections();
+                        }
+                    } catch (_) {}
+                    console.log("[SCHEMA_SYNC] SQL ensured _collections.fields for " + colName);
+                }
+                return changed;
+            } catch (eSql) {
+                return false;
+            }
+        };
+
         // Auto-ensure group_name, academic_year, and semester in exam_rooms & exams
         try {
-            try { db.newQuery("ALTER TABLE exam_rooms ADD COLUMN group_name TEXT DEFAULT ''").execute(); } catch (_) {}
-            try { db.newQuery("ALTER TABLE exam_rooms ADD COLUMN academic_year TEXT DEFAULT ''").execute(); } catch (_) {}
-            try { db.newQuery("ALTER TABLE exam_rooms ADD COLUMN semester TEXT DEFAULT ''").execute(); } catch (_) {}
-            try { db.newQuery("ALTER TABLE exams ADD COLUMN group_name TEXT DEFAULT ''").execute(); } catch (_) {}
-            try { db.newQuery("ALTER TABLE exams ADD COLUMN academic_year TEXT DEFAULT ''").execute(); } catch (_) {}
-            try { db.newQuery("ALTER TABLE exams ADD COLUMN semester TEXT DEFAULT ''").execute(); } catch (_) {}
+            try { db.newQuery("ALTER TABLE exam_rooms ADD COLUMN group_name TEXT DEFAULT ''").execute(); } catch (_) { }
+            try { db.newQuery("ALTER TABLE exam_rooms ADD COLUMN academic_year TEXT DEFAULT ''").execute(); } catch (_) { }
+            try { db.newQuery("ALTER TABLE exam_rooms ADD COLUMN semester TEXT DEFAULT ''").execute(); } catch (_) { }
+            try { db.newQuery("ALTER TABLE exams ADD COLUMN group_name TEXT DEFAULT ''").execute(); } catch (_) { }
+            try { db.newQuery("ALTER TABLE exams ADD COLUMN academic_year TEXT DEFAULT ''").execute(); } catch (_) { }
+            try { db.newQuery("ALTER TABLE exams ADD COLUMN semester TEXT DEFAULT ''").execute(); } catch (_) { }
 
             const erCol = $app.findCollectionByNameOrId("exam_rooms");
             if (erCol) {
@@ -119,6 +177,7 @@ onBootstrap((e) => {
                     } catch (eSaveEr) {
                         db.newQuery("UPDATE _collections SET listRule = {:l}, viewRule = {:v}, createRule = {:c}, updateRule = {:u}, deleteRule = {:d} WHERE name = 'exam_rooms'")
                             .bind({ l: targetErList, v: targetErView, c: targetErCreate, u: targetErUp, d: targetErDel }).execute();
+                        ensureCollectionFieldsSql("exam_rooms", erTextFields);
                     }
                 }
             }
@@ -145,7 +204,7 @@ onBootstrap((e) => {
                 }
 
                 // Auto-ensure is_mgmp_shared in exams
-                try { db.newQuery("ALTER TABLE exams ADD COLUMN is_mgmp_shared BOOLEAN DEFAULT 0").execute(); } catch (_) {}
+                try { db.newQuery("ALTER TABLE exams ADD COLUMN is_mgmp_shared BOOLEAN DEFAULT 0").execute(); } catch (_) { }
                 if (!exCol.fields.getByName("is_mgmp_shared")) {
                     const bf = new BoolField();
                     bf.name = "is_mgmp_shared";
@@ -167,6 +226,12 @@ onBootstrap((e) => {
                     } catch (eSave) {
                         db.newQuery("UPDATE _collections SET listRule = {:l}, viewRule = {:v}, updateRule = {:u} WHERE name = 'exams'")
                             .bind({ l: targetExList, v: targetExView, u: targetExUp }).execute();
+                        ensureCollectionFieldsSql("exams", [
+                            exTextFields[0],
+                            exTextFields[1],
+                            exTextFields[2],
+                            { name: "is_mgmp_shared", type: "bool" }
+                        ]);
                     }
                 }
             }
@@ -230,7 +295,7 @@ onBootstrap((e) => {
                             console.log("[SCHEMA_SYNC] Ensured all question field types in questions collection");
                         }
                     }
-                } catch (eQFields) {}
+                } catch (eQFields) { }
             }
         } catch (errGroup) {
             // Notice only
@@ -244,7 +309,7 @@ onBootstrap((e) => {
                 { name: "answeredCount", sql: "ALTER TABLE attempts ADD COLUMN answeredCount INTEGER DEFAULT 0" }
             ];
             for (let i = 0; i < attemptsCols.length; i++) {
-                try { db.newQuery(attemptsCols[i].sql).execute(); } catch (_) {}
+                try { db.newQuery(attemptsCols[i].sql).execute(); } catch (_) { }
             }
             const attemptsCol = $app.findCollectionByNameOrId("attempts");
             if (attemptsCol) {
@@ -294,10 +359,10 @@ onBootstrap((e) => {
 
         // Auto-ensure max character limits and active academic period fields on settings
         try {
-            try { db.newQuery("ALTER TABLE settings ADD COLUMN active_academic_year TEXT DEFAULT ''").execute(); } catch (_) {}
-            try { db.newQuery("ALTER TABLE settings ADD COLUMN active_semester TEXT DEFAULT ''").execute(); } catch (_) {}
-            try { db.newQuery("ALTER TABLE settings ADD COLUMN academic_years TEXT DEFAULT ''").execute(); } catch (_) {}
-            try { db.newQuery("ALTER TABLE settings ADD COLUMN exam_groups TEXT DEFAULT ''").execute(); } catch (_) {}
+            try { db.newQuery("ALTER TABLE settings ADD COLUMN active_academic_year TEXT DEFAULT ''").execute(); } catch (_) { }
+            try { db.newQuery("ALTER TABLE settings ADD COLUMN active_semester TEXT DEFAULT ''").execute(); } catch (_) { }
+            try { db.newQuery("ALTER TABLE settings ADD COLUMN academic_years TEXT DEFAULT ''").execute(); } catch (_) { }
+            try { db.newQuery("ALTER TABLE settings ADD COLUMN exam_groups TEXT DEFAULT ''").execute(); } catch (_) { }
 
             const settingsCol = $app.findCollectionByNameOrId("settings");
             if (settingsCol) {
@@ -331,8 +396,12 @@ onBootstrap((e) => {
                     }
                 }
                 if (modSettings) {
-                    $app.save(settingsCol);
-                    console.log("[SCHEMA_SYNC] Ensured settings schema fields");
+                    try {
+                        $app.save(settingsCol);
+                        console.log("[SCHEMA_SYNC] Ensured settings schema fields");
+                    } catch (eSaveSettings) {
+                        ensureCollectionFieldsSql("settings", periodFields);
+                    }
                 }
             }
         } catch (errSet) {
@@ -360,7 +429,7 @@ onBootstrap((e) => {
                 const sRec = sRecords[0];
                 let currentAllowed = sRec.get("allowed_types");
                 if (typeof currentAllowed === "string") {
-                    try { currentAllowed = JSON.parse(currentAllowed); } catch(_) { currentAllowed = {}; }
+                    try { currentAllowed = JSON.parse(currentAllowed); } catch (_) { currentAllowed = {}; }
                 }
                 if (!currentAllowed || typeof currentAllowed !== "object") currentAllowed = {};
 

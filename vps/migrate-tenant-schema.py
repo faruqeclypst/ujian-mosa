@@ -4,6 +4,70 @@ import json
 import glob
 import os
 
+def _ensure_collection_fields(cur, conn, db_path, table_name, field_defs):
+    """Ensure SQL columns and PocketBase _collections.fields metadata exist for a table."""
+    cur.execute(f"PRAGMA table_info({table_name})")
+    existing_cols = {r[1] for r in cur.fetchall()}
+    for fd in field_defs:
+        col = fd["name"]
+        if col not in existing_cols:
+            col_sql = (
+                f"ALTER TABLE {table_name} ADD COLUMN {col} BOOLEAN DEFAULT 0"
+                if fd.get("type") == "bool"
+                else f"ALTER TABLE {table_name} ADD COLUMN {col} TEXT DEFAULT ''"
+            )
+            try:
+                cur.execute(col_sql)
+                print(f"[+] Added column {col} to {table_name} table in {db_path}")
+            except Exception:
+                pass
+
+    cur.execute("SELECT id, fields FROM _collections WHERE name=?", (table_name,))
+    row = cur.fetchone()
+    if not row:
+        return
+    _, fields_json = row
+    fields = json.loads(fields_json) if fields_json else []
+    existing_names = {f.get("name") for f in fields}
+    modified = False
+    for fd in field_defs:
+        name = fd["name"]
+        if name in existing_names:
+            continue
+        if fd.get("type") == "bool":
+            fields.append({
+                "hidden": False,
+                "id": f"bool_{name}",
+                "name": name,
+                "presentable": False,
+                "required": False,
+                "system": False,
+                "type": "bool",
+            })
+        else:
+            fields.append({
+                "autogeneratePattern": "",
+                "hidden": False,
+                "id": f"text_{name}",
+                "max": fd.get("max", 0),
+                "min": 0,
+                "name": name,
+                "pattern": "",
+                "presentable": False,
+                "required": False,
+                "system": False,
+                "type": "text",
+            })
+        existing_names.add(name)
+        modified = True
+        print(f"[+] Appended {name} to _collections.fields ({table_name}) in {db_path}")
+
+    if modified:
+        cur.execute("UPDATE _collections SET fields=? WHERE name=?", (json.dumps(fields), table_name))
+        conn.commit()
+        print(f"[OK] Successfully updated _collections for {table_name} in {db_path}")
+
+
 def fix_db(db_path):
     if not os.path.exists(db_path):
         return False
@@ -12,150 +76,42 @@ def fix_db(db_path):
         conn = sqlite3.connect(db_path)
         cur = conn.cursor()
 
-        # 1. Pastikan kolom di tabel users ada
-        cur.execute("PRAGMA table_info(users)")
-        cols = [r[1] for r in cur.fetchall()]
-        for col in ["google_id", "google_email", "avatar_url"]:
-            if col not in cols:
-                try:
-                    cur.execute(f"ALTER TABLE users ADD COLUMN {col} TEXT DEFAULT '' NOT NULL")
-                    print(f"[+] Added column {col} to users table in {db_path}")
-                except Exception as e:
-                    pass
+        # 1. Pastikan kolom & _collections.fields untuk users dan students
+        _ensure_collection_fields(cur, conn, db_path, "users", [
+            {"name": "google_id", "max": 0},
+            {"name": "google_email", "max": 0},
+            {"name": "avatar_url", "max": 3000000},
+        ])
 
-        # 2. Ambil fields dari _collections untuk users
-        cur.execute("SELECT id, fields FROM _collections WHERE name='users'")
-        row = cur.fetchone()
-        if row:
-            col_id, fields_json = row
-            fields = json.loads(fields_json) if fields_json else []
-            existing_field_names = [f.get("name") for f in fields]
-            modified = False
-
-            new_fields = [
-                {
-                    "autogeneratePattern": "",
-                    "hidden": False,
-                    "id": "text_google_id",
-                    "max": 0,
-                    "min": 0,
-                    "name": "google_id",
-                    "pattern": "",
-                    "presentable": False,
-                    "primaryKey": False,
-                    "required": False,
-                    "system": False,
-                    "type": "text"
-                },
-                {
-                    "autogeneratePattern": "",
-                    "hidden": False,
-                    "id": "text_google_email",
-                    "max": 0,
-                    "min": 0,
-                    "name": "google_email",
-                    "pattern": "",
-                    "presentable": False,
-                    "primaryKey": False,
-                    "required": False,
-                    "system": False,
-                    "type": "text"
-                },
-                {
-                    "autogeneratePattern": "",
-                    "hidden": False,
-                    "id": "text_avatar_url",
-                    "max": 3000000,
-                    "min": 0,
-                    "name": "avatar_url",
-                    "pattern": "",
-                    "presentable": False,
-                    "primaryKey": False,
-                    "required": False,
-                    "system": False,
-                    "type": "text"
-                }
-            ]
-
-            for nf in new_fields:
-                if nf["name"] not in existing_field_names:
-                    fields.append(nf)
-                    existing_field_names.append(nf["name"])
-                    modified = True
-                    print(f"[+] Appended {nf['name']} to _collections.fields (users) in {db_path}")
-
-            if modified:
-                cur.execute("UPDATE _collections SET fields=? WHERE name='users'", (json.dumps(fields),))
-                conn.commit()
-                print(f"[OK] Successfully updated _collections for users in {db_path}")
-
-        # 3. Pastikan kolom di tabel students ada
-        cur.execute("PRAGMA table_info(students)")
-        student_cols = [r[1] for r in cur.fetchall()]
-        for col in ["examUsername", "examPassword"]:
-            if col not in student_cols:
-                try:
-                    cur.execute(f"ALTER TABLE students ADD COLUMN {col} TEXT DEFAULT '' NOT NULL")
-                    print(f"[+] Added column {col} to students table in {db_path}")
-                except Exception as e:
-                    pass
-
+        _ensure_collection_fields(cur, conn, db_path, "students", [
+            {"name": "examUsername", "max": 100},
+            {"name": "examPassword", "max": 100},
+        ])
         try:
             cur.execute("CREATE INDEX IF NOT EXISTS idx_students_examUsername ON students(examUsername)")
         except Exception:
             pass
 
-        # 4. Ambil fields dari _collections untuk students
-        cur.execute("SELECT id, fields FROM _collections WHERE name='students'")
-        s_row = cur.fetchone()
-        if s_row:
-            s_col_id, s_fields_json = s_row
-            s_fields = json.loads(s_fields_json) if s_fields_json else []
-            existing_s_field_names = [f.get("name") for f in s_fields]
-            s_modified = False
+        # 2. Pastikan field periode & agenda terstruktur di exam_rooms, exams, dan settings
+        _ensure_collection_fields(cur, conn, db_path, "exam_rooms", [
+            {"name": "group_name", "max": 150},
+            {"name": "academic_year", "max": 30},
+            {"name": "semester", "max": 20},
+        ])
 
-            new_student_fields = [
-                {
-                    "autogeneratePattern": "",
-                    "hidden": False,
-                    "id": "text_examUsername",
-                    "max": 100,
-                    "min": 0,
-                    "name": "examUsername",
-                    "pattern": "",
-                    "presentable": False,
-                    "primaryKey": False,
-                    "required": False,
-                    "system": False,
-                    "type": "text"
-                },
-                {
-                    "autogeneratePattern": "",
-                    "hidden": False,
-                    "id": "text_examPassword",
-                    "max": 100,
-                    "min": 0,
-                    "name": "examPassword",
-                    "pattern": "",
-                    "presentable": False,
-                    "primaryKey": False,
-                    "required": False,
-                    "system": False,
-                    "type": "text"
-                }
-            ]
+        _ensure_collection_fields(cur, conn, db_path, "exams", [
+            {"name": "group_name", "max": 150},
+            {"name": "academic_year", "max": 30},
+            {"name": "semester", "max": 20},
+            {"name": "is_mgmp_shared", "type": "bool"},
+        ])
 
-            for nf in new_student_fields:
-                if nf["name"] not in existing_s_field_names:
-                    s_fields.append(nf)
-                    existing_s_field_names.append(nf["name"])
-                    s_modified = True
-                    print(f"[+] Appended {nf['name']} to _collections.fields (students) in {db_path}")
-
-            if s_modified:
-                cur.execute("UPDATE _collections SET fields=? WHERE name='students'", (json.dumps(s_fields),))
-                conn.commit()
-                print(f"[OK] Successfully updated _collections for students in {db_path}")
+        _ensure_collection_fields(cur, conn, db_path, "settings", [
+            {"name": "active_academic_year", "max": 30},
+            {"name": "active_semester", "max": 20},
+            {"name": "academic_years", "max": 2000},
+            {"name": "exam_groups", "max": 2000},
+        ])
 
         # 5. Update koleksi questions field select types
         cur.execute("SELECT id, fields FROM _collections WHERE name='questions'")

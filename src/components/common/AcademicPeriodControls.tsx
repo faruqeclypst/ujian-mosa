@@ -429,16 +429,16 @@ export const AcademicPeriodFormFields: React.FC<AcademicPeriodFormFieldsProps> =
               Tahun Ajaran
             </label>
             <div className="flex items-center gap-2">
-              {academicYear !== activeAcademicYear && (
+              {(academicYear !== activeAcademicYear || semester !== activeSemester) && (
                 <button
                   type="button"
                   onClick={() => {
                     onAcademicYearChange(activeAcademicYear);
-                    if (!semester) onSemesterChange(activeSemester);
+                    onSemesterChange(activeSemester);
                   }}
                   className="text-[11px] font-medium text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
                 >
-                  Pakai aktif ({activeAcademicYear})
+                  Pakai aktif ({activeAcademicYear} - {activeSemester})
                 </button>
               )}
               {allowCustomYear && (

@@ -21,6 +21,7 @@ import {
   type AcademicYearFilterValue,
   type SemesterFilterValue,
   type SemesterType,
+  extractStructuredGroup,
   getAcademicYearOptions,
   getStructuredGroupOptions,
   matchesPeriodAndGroupFilter,
@@ -541,14 +542,17 @@ const ExamRoomsPage = () => {
     overrides: Partial<typeof formValues> = {}
   ) => {
     const resolved = resolveAcademicPeriod(room, managedExamGroups);
+    const examFallbackYear = normalizeAcademicYear((room as any).examAcademicYear);
+    const examFallbackSem = normalizeSemester((room as any).examSemester);
+    const examFallbackGroup = extractStructuredGroup((room as any).examGroupName, managedExamGroups);
     const rawClassIds = Array.isArray(room.classId)
       ? room.classId.join(",")
       : (room.classId || "");
     return {
       room_name: room.room_name || "",
-      academic_year: resolved.academicYear,
-      semester: resolved.semester,
-      group_name: resolved.structuredGroup,
+      academic_year: resolved.academicYear || examFallbackYear,
+      semester: resolved.semester || examFallbackSem,
+      group_name: resolved.structuredGroup || examFallbackGroup,
       examId: room.examId,
       classId: room.allClasses ? "" : rawClassIds,
       allClasses: room.allClasses || false,
