@@ -883,6 +883,15 @@ var progressScalarFields = map[string]bool{
 //     pasti benar. Angka final tetap dihitung ulang dari answers oleh
 //     jalur penuh (delta/submit), jadi progress tidak pernah menjadi
 //     sumber kebenaran penilaian. Staf/superuser: nilai eksplisit dihormati.
+//   - Kedua penjagaan itu ditegakkan DI DALAM satu pernyataan UPDATE
+//     (CASE/MAX di SQL), bukan dari hasil SELECT sebelumnya: progress yang
+//     mengantre saat gelombang submit bisa mengeksekusi SELECT sebelum
+//     submit final commit lalu UPDATE-nya mendarat sesudahnya — cek
+//     berbasis SELECT kalah balapan dan menimpa counter final 45 -> 44
+//     (terbukti pada 154/5.000 attempt di load test storm5000-final).
+//     Dengan CASE yang membaca status & nilai baris pada saat UPDATE
+//     dieksekusi, tulisan seperti itu tidak bisa menurunkan counter dan
+//     tidak bisa menyentuh counter attempt yang sudah finished.
 //
 // handled=true berarti request sudah selesai diproses di sini (respons
 // terkirim atau error dikembalikan). handled=false berarti pemanggil wajib
@@ -898,52 +907,70 @@ func tryProgressFastPath(e *core.RecordRequestEvent) (bool, error) {
 		}
 	}
 
-	// Satu SELECT by-id hanya untuk membaca status + answeredCount
-	// tersimpan (kolom skalar; JSON answers tidak dibongkar sama sekali).
-	stored, err := e.App.FindRecordById("attempts", e.Record.Id)
-	if err != nil || stored == nil {
+	// Satu SELECT by-id untuk memastikan record ada (kolom skalar saja;
+	// JSON answers tidak dibongkar sama sekali). Status & answeredCount
+	// dari SELECT ini TIDAK dipakai untuk memutuskan tulisan — keputusan
+	// dibuat atomik di SQL bawah, karena SELECT bisa basi oleh submit
+	// final yang commit di antara SELECT dan UPDATE.
+	if stored, err := e.App.FindRecordById("attempts", e.Record.Id); err != nil || stored == nil {
 		return false, nil // jalur penuh yang memunculkan error semestinya
 	}
 
-	params := dbx.Params{}
+	sets := make([]string, 0, 4)
+	bind := dbx.Params{"fpId": e.Record.Id}
 	if v, ok := info.Body["isOnline"]; ok && v != nil {
-		params["isOnline"] = e.Record.GetBool("isOnline")
+		sets = append(sets, `"isOnline" = {:fpIsOnline}`)
+		bind["fpIsOnline"] = e.Record.GetBool("isOnline")
 	}
 	if v, ok := info.Body["lastHeartbeat"]; ok && v != nil {
 		hb := e.Record.GetDateTime("lastHeartbeat")
 		if hb.IsZero() {
 			hb = types.NowDateTime()
 		}
-		params["lastHeartbeat"] = hb
+		sets = append(sets, `"lastHeartbeat" = {:fpLastHeartbeat}`)
+		bind["fpLastHeartbeat"] = hb
 	}
 	if _, ok := info.Body["answeredCount"]; ok {
-		storedStatus := stored.GetString("status")
-		if storedStatus != "finished" && storedStatus != "submitted" {
-			newCount := e.Record.GetInt("answeredCount")
-			if newCount < 0 {
-				newCount = 0
-			}
-			isStudent := e.Auth != nil && e.Auth.Collection().Name == "students"
-			if isStudent {
-				if sc := stored.GetInt("answeredCount"); sc > newCount {
-					newCount = sc
-				}
-			}
-			params["answeredCount"] = newCount
-			e.Record.Set("answeredCount", newCount)
+		newCount := e.Record.GetInt("answeredCount")
+		if newCount < 0 {
+			newCount = 0
+		}
+		bind["fpNewCount"] = newCount
+		isStudent := e.Auth != nil && e.Auth.Collection().Name == "students"
+		if isStudent {
+			// Monoton + beku, dinilai dari baris aktual saat UPDATE jalan:
+			// finished/submitted -> pertahankan nilai tersimpan; selain
+			// itu -> jangan pernah turun di bawah nilai tersimpan.
+			sets = append(sets, `"answeredCount" = CASE WHEN "status" IN ('finished', 'submitted') THEN "answeredCount" ELSE MAX(COALESCE("answeredCount", 0), {:fpNewCount}) END`)
 		} else {
-			// Attempt selesai: bekukan answeredCount di nilai tersimpan
-			// (respons pun menampilkan nilai tersimpan, bukan kiriman klien).
-			e.Record.Set("answeredCount", stored.GetInt("answeredCount"))
+			// Staf/superuser: nilai eksplisit dihormati, tapi tetap tidak
+			// boleh mengubah counter attempt yang sudah selesai.
+			sets = append(sets, `"answeredCount" = CASE WHEN "status" IN ('finished', 'submitted') THEN "answeredCount" ELSE {:fpNewCount} END`)
 		}
 	}
 	nowDt := types.NowDateTime()
-	params["updated"] = nowDt
+	sets = append(sets, `"updated" = {:fpUpdated}`)
+	bind["fpUpdated"] = nowDt
 	e.Record.Set("updated", nowDt)
 
-	if _, err := e.App.DB().Update("attempts", params, dbx.HashExp{"id": e.Record.Id}).Execute(); err != nil {
+	query := `UPDATE "attempts" SET ` + strings.Join(sets, ", ") + ` WHERE "id" = {:fpId}`
+	if _, err := e.App.DB().NewQuery(query).Bind(bind).Execute(); err != nil {
 		log.Printf("[NATIVE_ATTEMPTS] fast-path progress GAGAL untuk attempt %s: %v (fallback jalur penuh)\n", e.Record.Id, err)
 		return false, nil
+	}
+
+	// Respons menampilkan nilai aktual pasca-UPDATE (dibaca ulang; bacaan
+	// ini hanya untuk respons, bukan penentu tulisan).
+	if fresh, ferr := e.App.FindRecordById("attempts", e.Record.Id); ferr == nil && fresh != nil {
+		if _, ok := info.Body["answeredCount"]; ok {
+			e.Record.Set("answeredCount", fresh.GetInt("answeredCount"))
+		}
+		if _, ok := info.Body["isOnline"]; ok {
+			e.Record.Set("isOnline", fresh.GetBool("isOnline"))
+		}
+		if _, ok := info.Body["lastHeartbeat"]; ok {
+			e.Record.Set("lastHeartbeat", fresh.GetDateTime("lastHeartbeat"))
+		}
 	}
 	return true, e.JSON(http.StatusOK, e.Record)
 }
