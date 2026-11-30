@@ -137,12 +137,11 @@ HOOKEOF
   echo "[add-school] hook zz_pragma.pb.js dipasang"
 fi
 
-# ---------- 3. Hitung alokasi awal (sebelum balancer) ----------
-BUDGET_MB=$(awk -v q="$QUOTA" 'BEGIN{pb=120+(q*1.3*0.55); pb=pb*1.45; n=pb*1.5; if(n<512)n=512; printf "%d", n}')
-MEM_MAX="${BUDGET_MB}M"
-MEM_HIGH=$(awk -v b="$BUDGET_MB" 'BEGIN{printf "%dM", b*0.85}')
+# ---------- 3. RAM tenant TANPA pagar (keputusan user 2026-11-30) ----------
+# Unit tenant TIDAK diberi MemoryMax/MemoryHigh: pagar terbukti mengubah
+# antrean submit sesaat menjadi tenant mati total saat ujian besar.
 
-# ---------- 4. Systemd service (pengaman memori terpasang) ----------
+# ---------- 4. Systemd service ----------
 # Generate FAST_LOGIN_PEPPER untuk Go native fast-login (wajib untuk tenant produksi)
 PEPPER=$(openssl rand -hex 32 2>/dev/null || head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
 cat > "/etc/systemd/system/pb-${SLUG}.service" << SVC
@@ -158,8 +157,6 @@ Restart=always
 RestartSec=3
 User=root
 LimitNOFILE=65535
-MemoryMax=${MEM_MAX}
-MemoryHigh=${MEM_HIGH}
 MemorySwapMax=0
 OOMScoreAdjust=-100
 TasksMax=4096
@@ -196,7 +193,7 @@ CADDY
 systemctl reload caddy 2>/dev/null || true
 fi
 
-# ---------- 6. Daftarkan kuota -> alokasi DINAMIS untuk SEMUA tenant ----------
+# ---------- 6. Daftarkan kuota + pastikan SEMUA tenant tanpa pagar RAM ----------
 python3 - "$SLUG" "$QUOTA" "$QUOTA_REGISTRY" << 'PYREG'
 import json, sys, os
 slug, quota, path = sys.argv[1], int(sys.argv[2]), sys.argv[3]
@@ -213,7 +210,7 @@ PYREG
 
 if [ -x /usr/local/bin/rambalancer.py ]; then
   python3 /usr/local/bin/rambalancer.py --apply | grep -E "TENANT|----|modalbangsa|${SLUG}|✅|⏭" || true
-  echo "[add-school] alokasi RAM dinamis diterapkan ke SEMUA tenant"
+  echo "[add-school] pagar RAM dipastikan tidak terpasang di SEMUA tenant"
 fi
 
 echo "[add-school] OK $SLUG siap: https://${SLUG}.examku.my.id"
