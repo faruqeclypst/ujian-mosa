@@ -752,6 +752,10 @@ const CBTPage = () => {
             } else if (err?.status === 403) {
               setIsSubmitModalOpen(false);
               setIsSessionExpiredModalOpen(true);
+            } else if (err?.status === 409) {
+              // Attempt sudah dikunci server (auto-finish): hentikan sesi
+              // agar siswa tidak terus menjawab ke attempt yang tertutup.
+              setIsExamOver(true);
             }
           });
         }
@@ -803,6 +807,10 @@ const CBTPage = () => {
               // Sesi token expired atau invalid
               setIsSubmitModalOpen(false);
               setIsSessionExpiredModalOpen(true);
+            } else if (err?.status === 409) {
+              // Attempt sudah dikunci server (auto-finish): hentikan sesi
+              // agar siswa tidak terus menjawab ke attempt yang tertutup.
+              setIsExamOver(true);
             }
           });
         }, syncJitter(4000, 5000)); // Debounce 4 detik + jitter 0-1 detik (sebar beban, cegah thundering herd)

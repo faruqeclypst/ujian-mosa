@@ -23,6 +23,7 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
+	"hash/fnv"
 	"log"
 	"math/big"
 	"net/http"
@@ -38,6 +39,7 @@ import (
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/pocketbase/pocketbase/plugins/jsvm"
 	"github.com/pocketbase/pocketbase/plugins/migratecmd"
+	"github.com/pocketbase/pocketbase/tools/router"
 )
 
 // ---------------------------------------------------------------------------
@@ -820,6 +822,23 @@ func countAnswered(ans map[string]any) int {
 	return count
 }
 
+// Serialisasi tulisan per attempt (striped mutex, 512 belang).
+// Delta merge adalah read-modify-write: FindRecordById -> merge -> save di
+// e.Next(). Tanpa kunci, dua update bersamaan untuk attempt yang sama
+// (batch answers + progress sync + flush reconnect dari klien yang sama)
+// dapat saling menimpa hasil merge (lost update). Kunci ditahan selama
+// seluruh handler, termasuk save, agar urutan baca-gabung-simpan atomik
+// per attempt. Attempt berbeda tidak saling menghalangi.
+var attemptStripes [512]sync.Mutex
+
+func lockAttempt(id string) func() {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(id))
+	m := &attemptStripes[h.Sum32()%uint32(len(attemptStripes))]
+	m.Lock()
+	return m.Unlock
+}
+
 func main() {
 	app := pocketbase.New()
 
@@ -874,11 +893,17 @@ func main() {
 	})
 
 	// Hook native Go untuk update attempt:
-	// 1. Delta merge answers (__delta: true)
-	// 2. Anti-stale write (tolak rev basi & kunci jawaban jika status=finished)
+	// 1. Delta merge answers (__delta: true), diserialisasi per attempt
+	// 2. Anti-stale write (tolak rev basi) & kunci jawaban jika status=finished:
+	//    tulisan jawaban ke attempt terkunci -> 409 (tidak lagi ditolak diam-diam);
+	//    submit lengkap yang tiba <=15 menit setelah auto-finish -> diterima (grace)
 	// 3. Kalkulasi cepat answeredCount
 	// Menggantikan logika JS hook Goja agar eksekusi instan (< 1ms vs ~20ms) dan bebas lock contention.
 	app.OnRecordUpdateRequest("attempts").BindFunc(func(e *core.RecordRequestEvent) error {
+		// Kunci per attempt: baca-gabung-simpan harus atomik (lihat lockAttempt).
+		unlock := lockAttempt(e.Record.Id)
+		defer unlock()
+
 		var incoming map[string]any
 		_ = e.Record.UnmarshalJSONField("answers", &incoming)
 
@@ -924,8 +949,62 @@ func main() {
 				stBytes, _ := json.Marshal(storedAns)
 				touched := string(inBytes) != string(stBytes)
 
-				if touched && (locked || incomingRev < storedRev) {
-					// Kembalikan answers ke versi tersimpan
+				if touched && locked {
+					// Bedakan maksud request dari body mentah: transisi submit
+					// (status finished/submitted atau submittedAt terisi) vs
+					// tulisan jawaban biasa (delta autosave / flush answers).
+					bodyStatus, bodyHasSubmittedAt := "", false
+					if info, ierr := e.RequestInfo(); ierr == nil && info != nil {
+						if s, ok := info.Body["status"].(string); ok {
+							bodyStatus = s
+						}
+						if s, ok := info.Body["submittedAt"].(string); ok && s != "" {
+							bodyHasSubmittedAt = true
+						}
+					}
+					isFinishTransition := bodyStatus == "finished" || bodyStatus == "submitted" || bodyHasSubmittedAt
+
+					// Submit susulan yang sah: attempt ditutup auto-finish cron
+					// tepat di deadline, tetapi submit lengkap siswa (jawaban
+					// dikerjakan sebelum deadline, terkirim sesudahnya karena
+					// antrean offline / balapan tick cron) tiba dalam masa
+					// tenggang 15 menit sejak submittedAt tersimpan. Terima
+					// answers-nya apa adanya (replace) agar jawaban tepat
+					// waktu tidak hilang; skor dihitung ulang hook recalc.
+					graceOK := false
+					if isFinishTransition && !isDelta && incomingRev >= storedRev {
+						if subAt := stored.GetDateTime("submittedAt"); !subAt.IsZero() &&
+							time.Since(subAt.Time()) <= 15*time.Minute {
+							graceOK = true
+						}
+					}
+
+					switch {
+					case graceOK:
+						log.Printf("[NATIVE_ATTEMPTS] submit susulan DITERIMA (grace) untuk attempt %s (rev masuk=%d, rev tersimpan=%d)\n",
+							e.Record.Id, incomingRev, storedRev)
+					case isFinishTransition:
+						// Submit ulang ke attempt yang sudah selesai: idempoten,
+						// answers tetap versi tersimpan, request tetap 200.
+						e.Record.Set("answers", storedAns)
+						incoming = storedAns
+						log.Printf("[NATIVE_ATTEMPTS] answers DITOLAK untuk attempt %s (locked=%v, rev masuk=%d, rev tersimpan=%d)\n",
+							e.Record.Id, locked, incomingRev, storedRev)
+					default:
+						// Tulisan jawaban ke attempt terkunci TIDAK lagi ditolak
+						// diam-diam (dulu: revert + HTTP 200, klien mengira
+						// tersimpan). Sekarang request gagal terang-terangan
+						// dengan 409 agar klien menghentikan sesi ujian.
+						log.Printf("[NATIVE_ATTEMPTS] answers DITOLAK 409 (locked) untuk attempt %s (rev masuk=%d, rev tersimpan=%d)\n",
+							e.Record.Id, incomingRev, storedRev)
+						return router.NewApiError(http.StatusConflict,
+							"Attempt sudah selesai; jawaban tidak disimpan.",
+							map[string]any{"code": "attempt_locked"})
+					}
+				} else if touched && incomingRev < storedRev {
+					// Stale murni (balapan tulisan se-attempt yang terlambat):
+					// tetap ditolak senyap seperti sebelumnya — data yang lebih
+					// baru sudah tersimpan, bukan kehilangan data.
 					e.Record.Set("answers", storedAns)
 					incoming = storedAns
 					log.Printf("[NATIVE_ATTEMPTS] answers DITOLAK untuk attempt %s (locked=%v, rev masuk=%d, rev tersimpan=%d)\n",
