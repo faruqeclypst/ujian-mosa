@@ -11,6 +11,10 @@
       submit (status=finished) dari siswa — nilai dari
       client tidak lagi dipercaya. Guru/admin (users)
       tetap bisa override manual (untuk nilai uraian).
+      Jalur UPDATE kini dihitung binary Go native
+      (recalcAttemptScoreNative di pb-native/main.go,
+      port setia doRecalc versi update); doRecalc JS di
+      file ini hanya tersisa untuk jalur CREATE.
    3b.Kunci answers setelah final + tolak tulisan basi:
       - jika status tersimpan sudah finished/submitted dan pengupdate
         adalah siswa, perubahan field answers diabaikan (dikembalikan
@@ -641,16 +645,18 @@ onRecordUpdateRequest((e) => {
     // --- 3a, 3b, 3c: SUDAH DIPINDAHKAN KE GO NATIVE (pb-native) ---
     // Logika delta merge (__delta:true), lock & stale revision check, serta kalkulasi answeredCount
     // kini dieksekusi secara paralel & instan (< 1ms) di binary Go native (pb-native/main.go).
-    // Hook JS ini hanya menjalankan kalkulasi skor (doRecalc) saat siswa submit (status === "finished").
-    try {
-        if (e.record.collection().name === "attempts") {
-            if (e.record.getString("status") === "finished") {
-                doRecalc(e);
-            }
-        }
-    } catch (err) {
-        console.error("[SECURITY_FIX] update hook error:", err);
-    }
+    // --- Recalc skor jalur UPDATE juga sudah di Go native ---
+    // doRecalc untuk update attempts TIDAK lagi dipanggil di sini:
+    // recalcAttemptScoreNative (pb-native/main.go) menghitung skor submit
+    // di lapisan Go, dan retry submit yang identik dijawab native dari
+    // record tersimpan (idempoten) tanpa recalc sama sekali. Alasan:
+    // recalc goja per submit adalah biaya per-request terberat pada
+    // gelombang submit dan terpicu berulang oleh retry klien (spiral
+    // timeout->retry->recalc, run storm5000-fixed). Definisi doRecalc di
+    // atas dipertahankan HANYA sebagai referensi logika yang diport;
+    // jalur CREATE memakai salinannya sendiri dan tetap aktif.
+    // PENTING: hook ini wajib dirilis bersama binary pb-native baru —
+    // binary lama + hook ini = tidak ada recalc sama sekali di jalur update.
     e.next();
 });
 

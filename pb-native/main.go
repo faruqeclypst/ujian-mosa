@@ -25,10 +25,12 @@ import (
 	"encoding/json"
 	"hash/fnv"
 	"log"
+	"math"
 	"math/big"
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"strconv"
 	"sync"
@@ -946,6 +948,544 @@ func tryProgressFastPath(e *core.RecordRequestEvent) (bool, error) {
 	return true, e.JSON(http.StatusOK, e.Record)
 }
 
+// ---------------------------------------------------------------------------
+// Recalc skor native — port setia doRecalc JS (security_fix.pb.js) versi
+// JALUR UPDATE, menggantikannya untuk update attempts. Kesetaraan hasil
+// dengan logika JS lama adalah syarat mutlak: peta tipe, aturan tiap tipe
+// (termasuk pecahan parsial benar_salah/kompleks/menjodohkan/klasifikasi/
+// matriks/isian_rumpang dan all-or-nothing urutkan/hotspot), pembulatan
+// Math.round, floor untuk correct, dan field objective* yang hanya diisi
+// bila kolomnya ada — semuanya meniru JS versi update baris demi baris.
+// Perbedaan yang disengaja dari versi create JS (yang tetap dipakai untuk
+// create): pilihan_ganda di jalur update memakai lookup kunci langsung
+// (case-sensitive), sama seperti JS versi update.
+// Jalur create tetap di JS; auto-finish cron (main.pb.js) menghitung
+// skornya sendiri lewat model save dan tidak melewati handler ini.
+// ---------------------------------------------------------------------------
+
+var attemptScoreIDRe = regexp.MustCompile(`^[a-zA-Z0-9]+$`)
+
+var questionTypeMap = map[string]string{
+	"multiple_choice": "pilihan_ganda", "pilihan_ganda": "pilihan_ganda",
+	"complex_multiple_choice": "pilihan_ganda_kompleks", "complex_choice": "pilihan_ganda_kompleks",
+	"pilihan_ganda_kompleks": "pilihan_ganda_kompleks",
+	"short_answer": "isian_singkat", "isian_singkat": "isian_singkat",
+	"essay": "uraian", "uraian": "uraian",
+	"true_false": "benar_salah", "benar_salah": "benar_salah",
+	"matching": "menjodohkan", "menjodohkan": "menjodohkan",
+	"ordering": "urutkan", "sequence": "urutkan", "urutkan": "urutkan",
+	"drag_drop": "urutkan",
+	"klasifikasi": "klasifikasi",
+	"hotspot":     "hotspot",
+	"isian_rumpang": "isian_rumpang", "cloze": "isian_rumpang",
+	"matriks": "matriks",
+}
+
+// jsString meniru String(v) JavaScript untuk nilai hasil parse JSON.
+func jsString(v any) string {
+	switch t := v.(type) {
+	case nil:
+		return "null"
+	case string:
+		return t
+	case bool:
+		if t {
+			return "true"
+		}
+		return "false"
+	case float64:
+		if t == math.Trunc(t) && math.Abs(t) < 1e15 {
+			return strconv.FormatInt(int64(t), 10)
+		}
+		return strconv.FormatFloat(t, 'g', -1, 64)
+	case []any:
+		parts := make([]string, len(t))
+		for i, el := range t {
+			if el != nil {
+				parts[i] = jsString(el)
+			}
+		}
+		return strings.Join(parts, ",")
+	case map[string]any:
+		return "[object Object]"
+	}
+	return ""
+}
+
+// jsTruthy meniru truthiness JavaScript (falsy: null/undefined, false,
+// "", 0, NaN; objek & array selalu truthy).
+func jsTruthy(v any) bool {
+	switch t := v.(type) {
+	case nil:
+		return false
+	case bool:
+		return t
+	case string:
+		return t != ""
+	case float64:
+		return t != 0 && !math.IsNaN(t)
+	}
+	return true
+}
+
+// jsOrEmpty meniru pola JS `String(v || "")`.
+func jsOrEmpty(v any) string {
+	if !jsTruthy(v) {
+		return ""
+	}
+	return jsString(v)
+}
+
+// jsNum meniru Number(v) JavaScript untuk nilai primitif.
+func jsNum(v any) float64 {
+	switch t := v.(type) {
+	case float64:
+		return t
+	case bool:
+		if t {
+			return 1
+		}
+		return 0
+	case string:
+		s := strings.TrimSpace(t)
+		if s == "" {
+			return 0
+		}
+		f, err := strconv.ParseFloat(s, 64)
+		if err != nil {
+			return math.NaN()
+		}
+		return f
+	case nil:
+		return 0
+	}
+	return math.NaN()
+}
+
+// jsNumField meniru Number(obj[key]) bila key dibaca dari objek JS:
+// key yang tidak ada berarti undefined -> NaN (beda dengan null -> 0).
+func jsNumField(m map[string]any, key string) float64 {
+	if m == nil {
+		return math.NaN()
+	}
+	v, ok := m[key]
+	if !ok {
+		return math.NaN()
+	}
+	return jsNum(v)
+}
+
+func asMap(v any) map[string]any {
+	if m, ok := v.(map[string]any); ok {
+		return m
+	}
+	return nil
+}
+
+func asSlice(v any) []any {
+	if s, ok := v.([]any); ok {
+		return s
+	}
+	return nil
+}
+
+// isCorrectFlag meniru `options[k] && options[k].isCorrect === true`.
+func isCorrectFlag(m map[string]any) bool {
+	if m == nil {
+		return false
+	}
+	b, ok := m["isCorrect"].(bool)
+	return ok && b
+}
+
+// strID meniru pola JS `String(obj.id != null ? obj.id : "")`.
+func strID(m map[string]any) string {
+	if m == nil {
+		return ""
+	}
+	if v, ok := m["id"]; ok && v != nil {
+		return jsString(v)
+	}
+	return ""
+}
+
+// strField meniru pola JS `String(obj[key] != null ? obj[key] : "")`.
+func strField(m map[string]any, key string) string {
+	if m == nil {
+		return ""
+	}
+	if v, ok := m[key]; ok && v != nil {
+		return jsString(v)
+	}
+	return ""
+}
+
+// ansString meniru pola JS `String(ans[key] != null ? ans[key] : "")`.
+func ansString(ans map[string]any, key string) string {
+	if ans == nil {
+		return ""
+	}
+	if v, ok := ans[key]; ok && v != nil {
+		return jsString(v)
+	}
+	return ""
+}
+
+// recalcAttemptScoreNative menghitung ulang skor attempt dari answers
+// efektif (hasil merge) dan menaruhnya di e.Record sebelum save — persis
+// peran doRecalc JS versi update. Early-return pada kondisi yang sama
+// dengan JS: room/exam tidak valid, soal kosong, dsb (skor klien yang
+// terlanjur ada di record dibiarkan, sama seperti JS).
+func recalcAttemptScoreNative(e *core.RecordRequestEvent, answers map[string]any) {
+	rec := e.Record
+
+	roomId := rec.GetString("examRoomId")
+	if roomId == "" || !attemptScoreIDRe.MatchString(roomId) {
+		return
+	}
+	room, err := e.App.FindRecordById("exam_rooms", roomId)
+	if err != nil || room == nil {
+		return
+	}
+	examId := room.GetString("examId")
+	if examId == "" || !attemptScoreIDRe.MatchString(examId) {
+		return
+	}
+	questions, err := e.App.FindRecordsByFilter("questions",
+		"examId = {:e}", "order,created", 0, 0, dbx.Params{"e": examId})
+	if err != nil || len(questions) == 0 {
+		return
+	}
+
+	objectiveCorrect := 0.0
+	objectiveTotal := 0
+	essayTotal := 0
+
+	for _, q := range questions {
+		rawField := q.GetString("field")
+		if rawField == "" {
+			rawField = q.GetString("type")
+		}
+		if rawField == "" {
+			rawField = "multiple_choice"
+		}
+		t, ok := questionTypeMap[rawField]
+		if !ok {
+			t = "pilihan_ganda"
+		}
+		if t == "uraian" {
+			essayTotal++
+			continue
+		}
+		objectiveTotal++
+
+		studentAns, has := answers[q.Id]
+		if !has || studentAns == nil {
+			continue
+		}
+		if s, isStr := studentAns.(string); isStr && s == "" {
+			continue
+		}
+
+		var options map[string]any
+		_ = q.UnmarshalJSONField("options", &options)
+		if options == nil {
+			options = map[string]any{}
+		}
+
+		switch t {
+		case "isian_singkat":
+			expected := q.GetString("answerKey")
+			if expected == "" {
+				expected = q.GetString("correctAnswer")
+			}
+			expected = strings.ToLower(strings.TrimSpace(expected))
+			given := strings.ToLower(strings.TrimSpace(jsString(studentAns)))
+			if expected != "" && given == expected {
+				objectiveCorrect++
+			}
+
+		case "pilihan_ganda":
+			// Versi update JS: lookup kunci langsung (case-sensitive).
+			if isCorrectFlag(asMap(options[jsString(studentAns)])) {
+				objectiveCorrect++
+			}
+
+		case "benar_salah":
+			if stmts := asSlice(options["statements"]); stmts != nil {
+				// Format pernyataan: statements=[{id, answer:"benar"/"salah"}]
+				// jawaban siswa: {"1":"benar","2":"salah",...}
+				ansMap := asMap(studentAns)
+				stCount, stCorr := 0, 0
+				for _, stRaw := range stmts {
+					st := asMap(stRaw)
+					sid := strID(st)
+					if sid == "" {
+						continue
+					}
+					stCount++
+					expected := strings.ToLower(jsOrEmpty(st["answer"]))
+					given := strings.ToLower(jsOrEmpty(ansMap[sid]))
+					if given == expected {
+						stCorr++
+					}
+				}
+				if stCount > 0 {
+					objectiveCorrect += float64(stCorr) / float64(stCount)
+				}
+			} else if ansMap := asMap(studentAns); ansMap != nil {
+				stCount, stCorr := 0, 0
+				for k, ov := range options {
+					stCount++
+					om := asMap(ov)
+					truthy := om != nil && (jsTruthy(om["answer"]) || jsTruthy(om["isCorrect"]))
+					expected := "salah"
+					if truthy {
+						expected = "benar"
+					}
+					given := strings.ToLower(jsOrEmpty(ansMap[k]))
+					if given == expected {
+						stCorr++
+					}
+				}
+				if stCount > 0 {
+					objectiveCorrect += float64(stCorr) / float64(stCount)
+				}
+			} else {
+				target := strings.ToLower(jsString(studentAns))
+				for k := range options {
+					if strings.ToLower(k) == target {
+						if isCorrectFlag(asMap(options[k])) {
+							objectiveCorrect++
+						}
+						break
+					}
+				}
+			}
+
+		case "pilihan_ganda_kompleks":
+			// ckeys ala JS: array kunci benar yang di-lowercase (panjang
+			// array = penyebut, keanggotaan via indexOf) — tanpa dedupe.
+			var ckeys []string
+			ckSet := map[string]bool{}
+			for k, ov := range options {
+				if isCorrectFlag(asMap(ov)) {
+					lk := strings.ToLower(k)
+					ckeys = append(ckeys, lk)
+					ckSet[lk] = true
+				}
+			}
+			ckLen := len(ckeys)
+			var chosen []string
+			if arr, isArr := studentAns.([]any); isArr {
+				for _, el := range arr {
+					chosen = append(chosen, strings.ToLower(jsString(el)))
+				}
+			} else {
+				chosen = []string{strings.ToLower(jsString(studentAns))}
+			}
+			if ckLen > 0 {
+				okC, badC := 0, 0
+				for _, c := range chosen {
+					if ckSet[c] {
+						okC++
+					} else {
+						badC++
+					}
+				}
+				v := float64(okC-badC) / float64(ckLen)
+				if v < 0 {
+					v = 0
+				}
+				objectiveCorrect += v
+			}
+
+		case "menjodohkan":
+			pairs := asSlice(options["pairs"])
+			ansMap := asMap(studentAns)
+			if len(pairs) > 0 && ansMap != nil {
+				pairCorrect := 0
+				for _, pRaw := range pairs {
+					p := asMap(pRaw)
+					pid := strID(p)
+					if pid == "" {
+						continue
+					}
+					if ansString(ansMap, pid) == strField(p, "right") {
+						pairCorrect++
+					}
+				}
+				objectiveCorrect += float64(pairCorrect) / float64(len(pairs))
+			}
+
+		case "urutkan":
+			items := asSlice(options["items"])
+			co := make([]string, 0, len(items))
+			for _, itRaw := range items {
+				co = append(co, strID(asMap(itRaw)))
+			}
+			var sarr []string
+			if arr, isArr := studentAns.([]any); isArr {
+				sarr = make([]string, 0, len(arr))
+				for _, el := range arr {
+					sarr = append(sarr, jsString(el))
+				}
+			}
+			if len(co) > 0 && len(sarr) == len(co) {
+				allOk := true
+				for i := range co {
+					if sarr[i] != co[i] {
+						allOk = false
+						break
+					}
+				}
+				if allOk {
+					objectiveCorrect++
+				}
+			}
+
+		case "klasifikasi", "matriks":
+			// statements=[{id, text, answer}]; jawaban: {statementId: kategori}
+			kstmts := asSlice(options["statements"])
+			ansMap := asMap(studentAns)
+			if len(kstmts) > 0 && ansMap != nil {
+				kCorr := 0
+				for _, ksRaw := range kstmts {
+					ks := asMap(ksRaw)
+					ksid := strID(ks)
+					if ksid == "" {
+						continue
+					}
+					if ansString(ansMap, ksid) == strField(ks, "answer") {
+						kCorr++
+					}
+				}
+				objectiveCorrect += float64(kCorr) / float64(len(kstmts))
+			}
+
+		case "isian_rumpang":
+			// blanks=[{id, answers:[...], caseSensitive}]; jawaban: {blankId: teks}
+			blanks := asSlice(options["blanks"])
+			ansMap := asMap(studentAns)
+			if len(blanks) > 0 && ansMap != nil {
+				bCorr := 0
+				for _, blRaw := range blanks {
+					bl := asMap(blRaw)
+					bid := strID(bl)
+					if bid == "" {
+						continue
+					}
+					given := strings.TrimSpace(ansString(ansMap, bid))
+					cs := bl != nil && isCorrectBool(bl["caseSensitive"])
+					if !cs {
+						given = strings.ToLower(given)
+					}
+					if given == "" {
+						continue
+					}
+					var acc []any
+					if bl != nil {
+						if arr, isArr := bl["answers"].([]any); isArr {
+							acc = arr
+						} else if bl["answers"] != nil {
+							acc = []any{bl["answers"]}
+						}
+					}
+					for _, a := range acc {
+						exp := ""
+						if a != nil {
+							exp = jsString(a)
+						}
+						exp = strings.TrimSpace(exp)
+						if !cs {
+							exp = strings.ToLower(exp)
+						}
+						if exp != "" && given == exp {
+							bCorr++
+							break
+						}
+					}
+				}
+				objectiveCorrect += float64(bCorr) / float64(len(blanks))
+			}
+
+		case "hotspot":
+			// areas=[{id, x, y, w, h}] (koordinat %)
+			// mode "any": jawaban {x, y}; mode "all": jawaban [{x,y}, ...]
+			areas := asSlice(options["areas"])
+			if len(areas) > 0 {
+				inArea := func(px, py float64, ar map[string]any) bool {
+					ax, ay := jsNumField(ar, "x"), jsNumField(ar, "y")
+					aw, ah := jsNumField(ar, "w"), jsNumField(ar, "h")
+					if math.IsNaN(ax) || math.IsNaN(ay) || math.IsNaN(aw) || math.IsNaN(ah) {
+						return false
+					}
+					return px >= ax && px <= ax+aw && py >= ay && py <= ay+ah
+				}
+				hmode := "any"
+				if mv, has := options["mode"]; has && jsTruthy(mv) {
+					hmode = strings.ToLower(jsString(mv))
+				}
+				if hmode == "all" {
+					pts := asSlice(studentAns)
+					hit := 0
+					for _, arRaw := range areas {
+						ar := asMap(arRaw)
+						for _, ptRaw := range pts {
+							pt := asMap(ptRaw)
+							px, py := jsNumField(pt, "x"), jsNumField(pt, "y")
+							if !math.IsNaN(px) && !math.IsNaN(py) && inArea(px, py, ar) {
+								hit++
+								break
+							}
+						}
+					}
+					objectiveCorrect += float64(hit) / float64(len(areas))
+				} else {
+					am := asMap(studentAns)
+					hx, hy := jsNumField(am, "x"), jsNumField(am, "y")
+					if !math.IsNaN(hx) && !math.IsNaN(hy) {
+						for _, arRaw := range areas {
+							if inArea(hx, hy, asMap(arRaw)) {
+								objectiveCorrect++
+								break
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+
+	totalQuestions := objectiveTotal + essayTotal
+	score := 0
+	if objectiveTotal > 0 {
+		score = int(math.Round(objectiveCorrect / float64(objectiveTotal) * 100))
+	}
+	rec.Set("score", score)
+	rec.Set("correct", int(math.Floor(objectiveCorrect)))
+	rec.Set("total", totalQuestions)
+	// Field objective* hanya diisi bila kolomnya ada (meniru guard JS versi update).
+	fields := rec.Collection().Fields
+	if fields.GetByName("objectiveCorrect") != nil {
+		rec.Set("objectiveCorrect", int(math.Floor(objectiveCorrect)))
+	}
+	if fields.GetByName("objectiveTotal") != nil {
+		rec.Set("objectiveTotal", objectiveTotal)
+	}
+	if fields.GetByName("objectiveScore") != nil {
+		rec.Set("objectiveScore", score)
+	}
+	log.Printf("[NATIVE_ATTEMPTS] Skor dihitung ulang (native) untuk attempt %s => %d (%d/%d)\n",
+		rec.Id, score, int(math.Floor(objectiveCorrect)), totalQuestions)
+}
+
+// isCorrectBool meniru `v === true` JavaScript.
+func isCorrectBool(v any) bool {
+	b, ok := v.(bool)
+	return ok && b
+}
+
 func main() {
 	app := pocketbase.New()
 
@@ -1008,6 +1548,10 @@ func main() {
 	//    tulisan jawaban ke attempt terkunci -> 409 (tidak lagi ditolak diam-diam);
 	//    submit lengkap yang tiba <=15 menit setelah auto-finish -> diterima (grace)
 	// 3. Kalkulasi cepat answeredCount
+	// 4. Idempotensi submit: retry submit final yang identik pada attempt
+	//    finished dijawab dari record tersimpan (tanpa tulis ulang & recalc)
+	// 5. Recalc skor native untuk submit finished (pengganti doRecalc JS
+	//    jalur update di security_fix.pb.js)
 	// Menggantikan logika JS hook Goja agar eksekusi instan (< 1ms vs ~20ms) dan bebas lock contention.
 	app.OnRecordUpdateRequest("attempts").BindFunc(func(e *core.RecordRequestEvent) error {
 		// FAST-PATH progress/liveness: tidak menyentuh answers sama sekali.
@@ -1028,6 +1572,9 @@ func main() {
 				isDelta = true
 			}
 		}
+
+		// isAdmin dipakai gerbang lock/stale, idempotensi submit, dan recalc.
+		isAdmin := e.HasSuperuserAuth() || (e.Auth != nil && e.Auth.Collection().Name == "users")
 
 		stored, err := e.App.FindRecordById("attempts", e.Record.Id)
 		if err == nil && stored != nil {
@@ -1053,7 +1600,6 @@ func main() {
 			}
 
 			// 2. Lock & Stale write reject untuk non-admin (siswa)
-			isAdmin := e.HasSuperuserAuth() || (e.Auth != nil && e.Auth.Collection().Name == "users")
 			if !isAdmin && incoming != nil {
 				storedStatus := stored.GetString("status")
 				locked := storedStatus == "finished" || storedStatus == "submitted"
@@ -1064,20 +1610,21 @@ func main() {
 				stBytes, _ := json.Marshal(storedAns)
 				touched := string(inBytes) != string(stBytes)
 
-				if touched && locked {
-					// Bedakan maksud request dari body mentah: transisi submit
-					// (status finished/submitted atau submittedAt terisi) vs
-					// tulisan jawaban biasa (delta autosave / flush answers).
-					bodyStatus, bodyHasSubmittedAt := "", false
-					if info, ierr := e.RequestInfo(); ierr == nil && info != nil {
-						if s, ok := info.Body["status"].(string); ok {
-							bodyStatus = s
-						}
-						if s, ok := info.Body["submittedAt"].(string); ok && s != "" {
-							bodyHasSubmittedAt = true
-						}
+				// Bedakan maksud request dari body mentah: transisi submit
+				// (status finished/submitted atau submittedAt terisi) vs
+				// tulisan jawaban biasa (delta autosave / flush answers).
+				bodyStatus, bodyHasSubmittedAt := "", false
+				if info, ierr := e.RequestInfo(); ierr == nil && info != nil {
+					if s, ok := info.Body["status"].(string); ok {
+						bodyStatus = s
 					}
-					isFinishTransition := bodyStatus == "finished" || bodyStatus == "submitted" || bodyHasSubmittedAt
+					if s, ok := info.Body["submittedAt"].(string); ok && s != "" {
+						bodyHasSubmittedAt = true
+					}
+				}
+				isFinishTransition := bodyStatus == "finished" || bodyStatus == "submitted" || bodyHasSubmittedAt
+
+				if touched && locked {
 
 					// Submit susulan yang sah: attempt ditutup auto-finish cron
 					// tepat di deadline, tetapi submit lengkap siswa (jawaban
@@ -1124,6 +1671,20 @@ func main() {
 					incoming = storedAns
 					log.Printf("[NATIVE_ATTEMPTS] answers DITOLAK untuk attempt %s (locked=%v, rev masuk=%d, rev tersimpan=%d)\n",
 						e.Record.Id, locked, incomingRev, storedRev)
+				} else if locked && isFinishTransition && !isDelta && !touched {
+					// IDEMPOTENSI SUBMIT: retry submit final yang identik
+					// (answers hasil merge sama persis dengan yang tersimpan)
+					// pada attempt yang sudah finished/submitted. Submit
+					// pertama sudah menyimpan record sekaligus menghitung
+					// skornya, jadi retry dijawab langsung dari record
+					// tersimpan TANPA e.Next(): tidak ada tulis ulang record
+					// dan tidak ada recalc skor berulang. Inilah pemutus
+					// spiral timeout->retry->recalc pada gelombang submit
+					// (run storm5000-fixed: 14.804 percobaan submit untuk
+					// 5.000 siswa, masing-masing memicu recalc goja penuh).
+					log.Printf("[NATIVE_ATTEMPTS] submit IDEMPOTEN (retry identik) untuk attempt %s — dijawab dari record tersimpan tanpa recalc/tulis ulang\n",
+						e.Record.Id)
+					return e.JSON(http.StatusOK, stored)
 				}
 			}
 		}
@@ -1131,6 +1692,14 @@ func main() {
 		// 3. Hitung answeredCount secara cepat di Go
 		if incoming != nil {
 			e.Record.Set("answeredCount", countAnswered(incoming))
+		}
+
+		// 4. Recalc skor native untuk submit siswa berstatus finished
+		// (pengganti doRecalc JS di security_fix.pb.js untuk jalur update;
+		// lihat recalcAttemptScoreNative). Guru/admin dikecualikan agar
+		// override manual tetap berlaku, sama seperti perilaku JS lama.
+		if incoming != nil && !isAdmin && e.Record.GetString("status") == "finished" {
+			recalcAttemptScoreNative(e, incoming)
 		}
 
 		return e.Next()

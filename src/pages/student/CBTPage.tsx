@@ -1994,15 +1994,10 @@ const CBTPage = () => {
       pendingAnswersRef.current = {};
       // Reset akumulasi delta small-room (sudah termasuk di full answers submit)
       pendingSmallRef.current = {};
-      try {
-        await safeUpdateAttempt(currentAttempt.id, {
-          answers: answersRef.current,
-          isOnline: getOnlineFlag(),
-          lastHeartbeat: new Date().toISOString()
-        });
-      } catch (flushErr) {
-        console.warn("Gagal flush jawaban terakhir ke server, tetap melanjutkan submit:", flushErr);
-      }
+      // Flush full-answers terpisah SENGAJA dihapus: PATCH final submit di
+      // bawah adalah satu-satunya tulisan penuh (membawa answers lengkap +
+      // answeredCount + meta skor), jadi tidak ada lagi tulisan berat ganda
+      // per siswa pada gelombang submit.
 
       let objectiveCorrect = 0;
       let objectiveTotal = 0;
