@@ -441,6 +441,10 @@ const CBTPage = () => {
   const pendingAnswersRef = useRef<Record<string, any>>({});
   // Timer terpisah untuk sync progress ringan (answeredCount) — tidak saling clear dengan batch answers
   const progressTimeoutRef = useRef<any>(null);
+  // Throttle progress sync mode batch: waktu kirim terakhir + attempt pemiliknya,
+  // agar progress terkirim paling sering 1x per 30 detik per siswa
+  const lastProgressSyncAtRef = useRef<number>(0);
+  const lastProgressAttemptRef = useRef<string | null>(null);
   // Akumulasi delta jawaban small-room: cegah jawaban cepat beruntun hilang saat debounce di-reset
   const pendingSmallRef = useRef<Record<string, any>>({});
   const cheatTimerRef = useRef<any>(null);
@@ -760,18 +764,37 @@ const CBTPage = () => {
           });
         }
 
-        // JALUR RINGAN (realtime monitoring): kirim answeredCount saja, debounce 4 detik.
+        // JALUR RINGAN (realtime monitoring): kirim answeredCount saja.
         // Timer terpisah — tidak saling clear dengan batch answers di atas.
-        // Payload kecil (tanpa answers) agar monitoring tampil realtime tanpa membebani DB.
+        // Debounce 4 detik menggabungkan jawaban beruntun, DITAMBAH throttle
+        // keras: maksimal 1 kiriman per 30 detik per siswa. Tanpa throttle,
+        // pada pace rapat debounce lolos setelah hampir tiap jawaban dan
+        // progress sync membanjiri jalur tulis server (terbukti jenuh pada
+        // load test 5.000 siswa, 30 Nov 2026). Bila debounce jatuh di dalam
+        // jendela throttle, kiriman dijadwalkan ulang ke sisa jendela
+        // (trailing) agar hitungan terbaru tetap terkirim.
         if (progressTimeoutRef.current) clearTimeout(progressTimeoutRef.current);
-        progressTimeoutRef.current = setTimeout(() => {
-          const count = countAnsweredAnswers(answersRef.current);
-          safeUpdateAttempt(currentAttempt.id, {
-            answeredCount: count,
-            isOnline: getOnlineFlag(),
-            lastHeartbeat: new Date().toISOString()
-          }).catch(() => { /* progress sync gagal: diabaikan, batch answers tetap jalan */ });
-        }, syncJitter(4000, 5000)); // Debounce 4 detik + jitter 0-1 detik untuk progress ringan (sebar beban)
+        const scheduleProgressSync = (delay: number) => {
+          progressTimeoutRef.current = setTimeout(() => {
+            if (lastProgressAttemptRef.current !== currentAttempt.id) {
+              lastProgressAttemptRef.current = currentAttempt.id;
+              lastProgressSyncAtRef.current = 0;
+            }
+            const elapsed = Date.now() - lastProgressSyncAtRef.current;
+            if (elapsed < 30000) {
+              scheduleProgressSync(30000 - elapsed + syncJitter(250, 1250));
+              return;
+            }
+            lastProgressSyncAtRef.current = Date.now();
+            const count = countAnsweredAnswers(answersRef.current);
+            safeUpdateAttempt(currentAttempt.id, {
+              answeredCount: count,
+              isOnline: getOnlineFlag(),
+              lastHeartbeat: new Date().toISOString()
+            }).catch(() => { /* progress sync gagal: diabaikan, batch answers tetap jalan */ });
+          }, delay);
+        };
+        scheduleProgressSync(syncJitter(4000, 5000));
       } else {
         // SMALL ROOM (≤1000 siswa): debounce 4 detik + jitter 0-1 detik (sebar beban).
         // Perubahan diakumulasi dulu: hanya kirim delta jawaban yang berubah sejak

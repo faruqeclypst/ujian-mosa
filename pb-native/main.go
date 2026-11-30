@@ -40,6 +40,7 @@ import (
 	"github.com/pocketbase/pocketbase/plugins/jsvm"
 	"github.com/pocketbase/pocketbase/plugins/migratecmd"
 	"github.com/pocketbase/pocketbase/tools/router"
+	"github.com/pocketbase/pocketbase/tools/types"
 )
 
 // ---------------------------------------------------------------------------
@@ -839,6 +840,112 @@ func lockAttempt(id string) func() {
 	return m.Unlock
 }
 
+// ---------------------------------------------------------------------------
+// Fast-path progress sync (PATCH attempts tanpa payload answers)
+// ---------------------------------------------------------------------------
+
+// Field skalar yang boleh diproses fast-path: persis payload progress sync
+// mode batch ({answeredCount, isOnline, lastHeartbeat}) dan heartbeat
+// ({isOnline, lastHeartbeat}) dari klien CBT. Payload lain — membawa answers,
+// status, score, cheatCount, submittedAt, dll — selalu lewat jalur penuh.
+var progressScalarFields = map[string]bool{
+	"answeredCount": true,
+	"isOnline":      true,
+	"lastHeartbeat": true,
+}
+
+// tryProgressFastPath memproses PATCH attempts yang HANYA mengubah field
+// skalar progress/liveness secara murah: satu UPDATE SQL tertarget ke kolom
+// skalar saja. Tanpa FindRecordById+unmarshal/marshal/merge answers di jalur
+// merge, tanpa menulis ulang kolom answers, tanpa striped mutex per attempt.
+//
+// Latar: progress sync mode batch menembak setelah hampir tiap jawaban pada
+// pace rapat (±190 ribu PATCH pada load test 5.000 siswa/15 menit) dan dulu
+// setiap PATCH membayar biaya jalur penuh — antrean tulis SQLite jenuh
+// sampai layanan mati. Tulisan pembawa jawaban tidak berubah sama sekali.
+//
+// Kenapa aman:
+//   - Otorisasi tidak dilewati: layer API PocketBase memuat ulang record
+//     dengan UpdateRule SEBELUM hook request berjalan; request yang gagal
+//     rule tidak pernah mencapai sini.
+//   - UPDATE hanya menyentuh kolom answeredCount/isOnline/lastHeartbeat/
+//     updated, jadi secara fisik tidak bisa menimpa answers/status/score
+//     milik tulisan lain yang sedang berjalan — race full-record save
+//     (record basi menimpa answers baru) justru tidak ada di jalur ini.
+//   - Attempt finished/submitted: answeredCount dibekukan di nilai
+//     tersimpan; hanya liveness yang diperbarui.
+//   - answeredCount dari siswa dijaga monoton: max(nilai klien, nilai
+//     tersimpan). Nilai klien mencerminkan progres lokal asli (termasuk
+//     jawaban yang belum terkirim sebagai batch — memang itu tujuan
+//     progress sync untuk monitoring), nilai tersimpan adalah lantai yang
+//     pasti benar. Angka final tetap dihitung ulang dari answers oleh
+//     jalur penuh (delta/submit), jadi progress tidak pernah menjadi
+//     sumber kebenaran penilaian. Staf/superuser: nilai eksplisit dihormati.
+//
+// handled=true berarti request sudah selesai diproses di sini (respons
+// terkirim atau error dikembalikan). handled=false berarti pemanggil wajib
+// melanjutkan ke jalur penuh.
+func tryProgressFastPath(e *core.RecordRequestEvent) (bool, error) {
+	info, err := e.RequestInfo()
+	if err != nil || info == nil || len(info.Body) == 0 {
+		return false, nil
+	}
+	for k := range info.Body {
+		if !progressScalarFields[k] {
+			return false, nil
+		}
+	}
+
+	// Satu SELECT by-id hanya untuk membaca status + answeredCount
+	// tersimpan (kolom skalar; JSON answers tidak dibongkar sama sekali).
+	stored, err := e.App.FindRecordById("attempts", e.Record.Id)
+	if err != nil || stored == nil {
+		return false, nil // jalur penuh yang memunculkan error semestinya
+	}
+
+	params := dbx.Params{}
+	if v, ok := info.Body["isOnline"]; ok && v != nil {
+		params["isOnline"] = e.Record.GetBool("isOnline")
+	}
+	if v, ok := info.Body["lastHeartbeat"]; ok && v != nil {
+		hb := e.Record.GetDateTime("lastHeartbeat")
+		if hb.IsZero() {
+			hb = types.NowDateTime()
+		}
+		params["lastHeartbeat"] = hb
+	}
+	if _, ok := info.Body["answeredCount"]; ok {
+		storedStatus := stored.GetString("status")
+		if storedStatus != "finished" && storedStatus != "submitted" {
+			newCount := e.Record.GetInt("answeredCount")
+			if newCount < 0 {
+				newCount = 0
+			}
+			isStudent := e.Auth != nil && e.Auth.Collection().Name == "students"
+			if isStudent {
+				if sc := stored.GetInt("answeredCount"); sc > newCount {
+					newCount = sc
+				}
+			}
+			params["answeredCount"] = newCount
+			e.Record.Set("answeredCount", newCount)
+		} else {
+			// Attempt selesai: bekukan answeredCount di nilai tersimpan
+			// (respons pun menampilkan nilai tersimpan, bukan kiriman klien).
+			e.Record.Set("answeredCount", stored.GetInt("answeredCount"))
+		}
+	}
+	nowDt := types.NowDateTime()
+	params["updated"] = nowDt
+	e.Record.Set("updated", nowDt)
+
+	if _, err := e.App.DB().Update("attempts", params, dbx.HashExp{"id": e.Record.Id}).Execute(); err != nil {
+		log.Printf("[NATIVE_ATTEMPTS] fast-path progress GAGAL untuk attempt %s: %v (fallback jalur penuh)\n", e.Record.Id, err)
+		return false, nil
+	}
+	return true, e.JSON(http.StatusOK, e.Record)
+}
+
 func main() {
 	app := pocketbase.New()
 
@@ -893,6 +1000,9 @@ func main() {
 	})
 
 	// Hook native Go untuk update attempt:
+	// 0. Fast-path progress sync: PATCH tanpa payload answers (hanya
+	//    answeredCount/isOnline/lastHeartbeat) diproses murah via satu
+	//    UPDATE tertarget — lihat tryProgressFastPath.
 	// 1. Delta merge answers (__delta: true), diserialisasi per attempt
 	// 2. Anti-stale write (tolak rev basi) & kunci jawaban jika status=finished:
 	//    tulisan jawaban ke attempt terkunci -> 409 (tidak lagi ditolak diam-diam);
@@ -900,6 +1010,11 @@ func main() {
 	// 3. Kalkulasi cepat answeredCount
 	// Menggantikan logika JS hook Goja agar eksekusi instan (< 1ms vs ~20ms) dan bebas lock contention.
 	app.OnRecordUpdateRequest("attempts").BindFunc(func(e *core.RecordRequestEvent) error {
+		// FAST-PATH progress/liveness: tidak menyentuh answers sama sekali.
+		if handled, ferr := tryProgressFastPath(e); handled {
+			return ferr
+		}
+
 		// Kunci per attempt: baca-gabung-simpan harus atomik (lihat lockAttempt).
 		unlock := lockAttempt(e.Record.Id)
 		defer unlock()
