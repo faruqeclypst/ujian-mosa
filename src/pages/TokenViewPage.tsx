@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useRef } from "react";
 import { motion } from "framer-motion";
 import { fadeUp } from "../lib/motion";
 import { RefreshCw } from "lucide-react";
@@ -33,22 +33,24 @@ const TokenViewPage = () => {
   const [token, setToken] = useState<string>("");
   const [timeLeft, setTimeLeft] = useState<string>("--:--");
   const [tokenUpdatedAt, setTokenUpdatedAt] = useState<string>("");
+  const [serverOffset, setServerOffset] = useState<number>(0);
   const [loading, setLoading] = useState(true);
   const [rotating, setRotating] = useState(false);
+  const settingsIdRef = useRef<string | null>(null);
 
   // Locked students state
   const [lockedStudents, setLockedStudents] = useState<LockedStudent[]>([]);
   const [unlocking, setUnlocking] = useState<string | null>(null);
   const [unlockSuccess, setUnlockSuccess] = useState<string | null>(null);
 
-  // Rotate token function
-  const rotateToken = useCallback(async () => {
+  // Rotate token function (force=true hanya untuk tombol manual "Putar Token")
+  const rotateToken = useCallback(async (force = false) => {
     if (!pb || rotating) return;
     setRotating(true);
     try {
-      const res = await fetch(`${pb.baseUrl}/api/rotate-token`, {
+      const url = force ? `${pb.baseUrl}/api/rotate-token?force=1` : `${pb.baseUrl}/api/rotate-token`;
+      const res = await fetch(url, {
         method: "POST",
-        headers: { "Content-Type": "application/json" }
       });
       if (res.ok) {
         const data = await res.json();
@@ -56,14 +58,14 @@ const TokenViewPage = () => {
           setToken(data.token);
           setTokenUpdatedAt(data.updated_at || new Date().toISOString());
         }
-      } else {
+      } else if (force) {
         const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
         let newToken = "";
         for (let i = 0; i < 6; i++) newToken += chars.charAt(Math.floor(Math.random() * chars.length));
         const now = new Date().toISOString();
-        const records = await pb.collection("settings").getFullList({ limit: 1 });
-        if (records.length > 0) {
-          await pb.collection("settings").update(records[0].id, {
+        const resList = await pb.collection("settings").getList(1, 1, { sort: "created", requestKey: null });
+        if (resList.items.length > 0) {
+          await pb.collection("settings").update(resList.items[0].id, {
             universal_token: newToken,
             universal_token_updated_at: now
           });
@@ -78,18 +80,20 @@ const TokenViewPage = () => {
     }
   }, [pb, rotating]);
 
-  // Fetch token from settings
+  // Fetch token from settings + resync berkala / saat tab kembali aktif
   useEffect(() => {
     if (!pb) return;
     let isMounted = true;
 
     const fetchToken = async () => {
       try {
-        const records = await pb.collection("settings").getFullList({ limit: 1, sort: "created" });
+        const res = await pb.collection("settings").getList(1, 1, { sort: "created", requestKey: null });
         if (!isMounted) return;
-        if (records.length > 0) {
-          setToken(records[0].universal_token || "");
-          setTokenUpdatedAt(records[0].universal_token_updated_at || records[0].updated || "");
+        if (res.items.length > 0) {
+          const rec = res.items[0];
+          settingsIdRef.current = rec.id;
+          setToken(rec.universal_token || "");
+          setTokenUpdatedAt(rec.universal_token_updated_at || rec.updated || "");
         }
       } catch (e) {
         // silently fail
@@ -98,18 +102,43 @@ const TokenViewPage = () => {
       }
     };
 
+    const syncClock = async () => {
+      try {
+        const res = await fetch(`${pb.baseUrl}/api/health`, { method: "GET" });
+        const serverDateStr = res.headers.get("Date");
+        if (isMounted && serverDateStr) {
+          setServerOffset(Date.now() - new Date(serverDateStr).getTime());
+        }
+      } catch {}
+    };
+
     fetchToken();
+    syncClock();
 
     const unsub = pb.collection("settings").subscribe("*", (e) => {
       if (!isMounted) return;
       if (e.action === "update" || e.action === "create") {
+        if (settingsIdRef.current && e.record.id !== settingsIdRef.current) return;
         setToken(e.record.universal_token || "");
         setTokenUpdatedAt(e.record.universal_token_updated_at || e.record.updated || "");
       }
     });
 
+    const syncInterval = setInterval(fetchToken, 60000);
+    const clockInterval = setInterval(syncClock, 5 * 60 * 1000);
+    const onVisible = () => {
+      if (document.visibilityState === "visible") {
+        fetchToken();
+        syncClock();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisible);
+
     return () => {
       isMounted = false;
+      clearInterval(syncInterval);
+      clearInterval(clockInterval);
+      document.removeEventListener("visibilitychange", onVisible);
       unsub.then((fn) => fn()).catch(() => {});
     };
   }, [pb]);
@@ -203,19 +232,20 @@ const TokenViewPage = () => {
     return () => { unsub.then(fn => fn()).catch(() => {}); };
   }, [pb, fetchLockedStudents]);
 
-  // Countdown timer with auto-rotation when expired
+  // Countdown timer with auto-rotation when expired (memakai waktu server)
   useEffect(() => {
     if (!tokenUpdatedAt) return;
     const INTERVAL_MS = 10 * 60 * 1000;
     let didAutoRotate = false;
 
     const tick = () => {
-      const diff = new Date(tokenUpdatedAt).getTime() + INTERVAL_MS - Date.now();
+      const now = Date.now() - serverOffset;
+      const diff = new Date(tokenUpdatedAt).getTime() + INTERVAL_MS - now;
       if (diff <= 0) {
         setTimeLeft("00:00");
         if (!didAutoRotate) {
           didAutoRotate = true;
-          rotateToken();
+          rotateToken(false);
         }
         return;
       }
@@ -226,7 +256,7 @@ const TokenViewPage = () => {
     tick();
     const timer = setInterval(tick, 1000);
     return () => clearInterval(timer);
-  }, [tokenUpdatedAt, rotateToken]);
+  }, [tokenUpdatedAt, serverOffset, rotateToken]);
 
   // Unlock student
   const handleUnlock = async (attId: string) => {
@@ -306,7 +336,7 @@ const TokenViewPage = () => {
               </div>
               <button
                 type="button"
-                onClick={rotateToken}
+                onClick={() => rotateToken(true)}
                 disabled={rotating}
                 className="flex items-center gap-2 px-4 py-2 rounded-full bg-slate-900 hover:bg-slate-800 border border-amber-500/30 hover:border-amber-500 text-amber-400 text-xs font-bold transition-all active:scale-95 disabled:opacity-50 cursor-pointer shadow-sm"
                 title="Putar token universal sekarang"

@@ -10,7 +10,7 @@ import {
   parseStringArraySetting,
   type SemesterType,
 } from "../lib/academicPeriod";
-import { createContext, useContext, useEffect, useState, ReactNode, useCallback } from "react";
+import { createContext, useContext, useEffect, useState, ReactNode, useCallback, useRef } from "react";
 import { useAuth } from "./AuthContext";
 import { useTenant } from "./TenantContext";
 
@@ -302,65 +302,68 @@ export const ExamDataProvider = ({ children }: { children: ReactNode }) => {
     };
   }, [pb, initCritical, loadStudentsBackground]);
 
+  const settingsIdRef = useRef<string | null>(null);
+
+  const applySettingsRecord = useCallback((s: any) => {
+    if (!s) return;
+    if (s.id) settingsIdRef.current = s.id;
+    setUniversalToken(s.universal_token || "");
+    setTokenUpdatedAt(s.universal_token_updated_at || s.updated || "");
+    setTeacherFullAccess(s.teacher_full_access ?? s.teacherFullAccess ?? false);
+    setTeacherAIAccess(s.teacher_ai_access ?? false);
+    const defPeriod = getDefaultAcademicPeriod();
+    const resolvedActiveYear = normalizeAcademicYear(s.active_academic_year) || defPeriod.academicYear;
+    setActiveAcademicYear(resolvedActiveYear);
+    setActiveSemester(normalizeSemester(s.active_semester) || defPeriod.semester);
+    const parsedYears = parseStringArraySetting(s.academic_years);
+    setManagedAcademicYears(
+      parsedYears.length > 0
+        ? getAcademicYearOptions(parsedYears, [], resolvedActiveYear)
+        : getAcademicYearOptions(getDefaultManagedAcademicYears(), [], resolvedActiveYear)
+    );
+    setManagedExamGroups(getStructuredGroupOptions(parseStringArraySetting(s.exam_groups)));
+  }, []);
+
+  const fetchSettings = useCallback(async () => {
+    if (!pb) return;
+    try {
+      pb.autoCancellation(false);
+      const res = await pb.collection('settings').getList(1, 1, { sort: 'created', requestKey: null });
+      if (res.items.length > 0) {
+        applySettingsRecord(res.items[0]);
+      }
+    } catch (e) {
+      console.error("❌ Error fetching settings/time:", e);
+    }
+  }, [pb, applySettingsRecord]);
+
   // --- Universal Token & Settings Sync ---
   useEffect(() => {
-    const fetchSettings = async () => {
-      try {
-        pb.autoCancellation(false);
-
-        const records = await pb.collection('settings').getFullList({ limit: 1, sort: 'created' });
-        if (records.length > 0) {
-          const s = records[0];
-          setUniversalToken(s.universal_token || "");
-          setTokenUpdatedAt(s.universal_token_updated_at || s.updated || "");
-          setTeacherFullAccess(s.teacher_full_access ?? s.teacherFullAccess ?? false);
-          setTeacherAIAccess(s.teacher_ai_access ?? false);
-          const defPeriod = getDefaultAcademicPeriod();
-          const resolvedActiveYear = normalizeAcademicYear(s.active_academic_year) || defPeriod.academicYear;
-          setActiveAcademicYear(resolvedActiveYear);
-          setActiveSemester(normalizeSemester(s.active_semester) || defPeriod.semester);
-          const parsedYears = parseStringArraySetting(s.academic_years);
-          setManagedAcademicYears(
-            parsedYears.length > 0
-              ? getAcademicYearOptions(parsedYears, [], resolvedActiveYear)
-              : getAcademicYearOptions(getDefaultManagedAcademicYears(), [], resolvedActiveYear)
-          );
-          setManagedExamGroups(getStructuredGroupOptions(parseStringArraySetting(s.exam_groups)));
-          console.log("⚙️ Settings loaded:", s.universal_token, "FullAccess:", s.teacher_full_access ?? s.teacherFullAccess, "AIAccess:", s.teacher_ai_access);
-        }
-      } catch (e) {
-        console.error("❌ Error fetching settings/time:", e);
-      }
-    };
-
     fetchSettings();
 
-    // Subscribe ke perubahan dan langsung update state
+    // Subscribe ke perubahan dan langsung update state untuk record settings kanonis
     const unsubscribe = pb.collection('settings').subscribe("*", (e) => {
-      console.log("🔔 Settings Subscription Event:", e.action, e.record.universal_token);
       if (e.action === "update" || e.action === "create") {
-        setUniversalToken(e.record.universal_token || "");
-        setTokenUpdatedAt(e.record.universal_token_updated_at || e.record.updated || "");
-        setTeacherFullAccess(e.record.teacher_full_access ?? e.record.teacherFullAccess ?? false);
-        setTeacherAIAccess(e.record.teacher_ai_access ?? false);
-        const defPeriod = getDefaultAcademicPeriod();
-        const resolvedActiveYear = normalizeAcademicYear(e.record.active_academic_year) || defPeriod.academicYear;
-        setActiveAcademicYear(resolvedActiveYear);
-        setActiveSemester(normalizeSemester(e.record.active_semester) || defPeriod.semester);
-        const parsedYears = parseStringArraySetting(e.record.academic_years);
-        setManagedAcademicYears(
-          parsedYears.length > 0
-            ? getAcademicYearOptions(parsedYears, [], resolvedActiveYear)
-            : getAcademicYearOptions(getDefaultManagedAcademicYears(), [], resolvedActiveYear)
-        );
-        setManagedExamGroups(getStructuredGroupOptions(parseStringArraySetting(e.record.exam_groups)));
+        if (settingsIdRef.current && e.record.id !== settingsIdRef.current) return;
+        applySettingsRecord(e.record);
       } else {
         fetchSettings();
       }
     });
 
-    return () => { unsubscribe.then(unsub => unsub()); };
-  }, [pb]);
+    // Resync saat tab/laptop kembali aktif atau berkala tiap 60 dtk (pulih bila SSE WebSocket sempat putus)
+    const syncInterval = setInterval(fetchSettings, 60000);
+    const onVisible = () => {
+      if (document.visibilityState === "visible") fetchSettings();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+
+    return () => {
+      clearInterval(syncInterval);
+      document.removeEventListener("visibilitychange", onVisible);
+      unsubscribe.then(unsub => unsub()).catch(() => {});
+    };
+  }, [pb, fetchSettings, applySettingsRecord]);
 
   // 🕒 Sinkronisasi waktu server: offset diambil dari header Date /api/health,
   // disegarkan berkala + setiap tab aktif lagi. Jam perangkat yang meleset,
@@ -392,6 +395,7 @@ export const ExamDataProvider = ({ children }: { children: ReactNode }) => {
   useEffect(() => {
     if (!tokenUpdatedAt) return;
     let isUpdating = false;
+    let unmounted = false;
 
     const timer = setInterval(async () => {
       // Gunakan waktu client yang dikoreksi dengan offset server
@@ -403,22 +407,26 @@ export const ExamDataProvider = ({ children }: { children: ReactNode }) => {
       if (diff <= 0) {
         setTimeLeft(prev => prev === "00:00" ? prev : "00:00");
 
-        // 🔒 No longer rotating from the frontend admin to avoid conflicts.
-        // Rotation is now handled by the server (pb_hooks/main.pb.js).
-        // Only trigger a safety fetch if we are stuck at 0.
         if (!isUpdating) {
           isUpdating = true;
           try {
-            // Trigger rotasi token server secara otomatis jika waktu telah habis
-            fetch(`${pb.baseUrl}/api/rotate-token`, { method: "POST" }).catch(() => { });
-
-            const records = await pb.collection('settings').getFullList({ limit: 1, sort: 'created' });
-            if (records.length > 0) {
-              setUniversalToken(records[0].universal_token || "");
-              setTokenUpdatedAt(records[0].universal_token_updated_at || records[0].updated || "");
+            // /api/rotate-token bersifat atomik & idempoten per 9m30s di server:
+            // dua laptop yang menembak bersamaan tetap menerima token yang sama persis.
+            const res = await fetch(`${pb.baseUrl}/api/rotate-token`, { method: "POST" });
+            if (res.ok) {
+              const data = await res.json().catch(() => null);
+              if (!unmounted && data?.token) {
+                setUniversalToken(data.token);
+                if (data.updated_at) setTokenUpdatedAt(data.updated_at);
+                return;
+              }
             }
-          } catch (e) { }
-          finally { setTimeout(() => { isUpdating = false; }, 3000); }
+            if (!unmounted) await fetchSettings();
+          } catch {
+            if (!unmounted) await fetchSettings();
+          } finally {
+            setTimeout(() => { isUpdating = false; }, 3000);
+          }
         }
       } else {
         const m = Math.floor((diff % (1000 * 60 * 60)) / (1000 * 60));
@@ -427,8 +435,11 @@ export const ExamDataProvider = ({ children }: { children: ReactNode }) => {
         setTimeLeft(prev => prev === formatted ? prev : formatted);
       }
     }, 1000);
-    return () => clearInterval(timer);
-  }, [tokenUpdatedAt, role, serverOffset, pb]);
+    return () => {
+      unmounted = true;
+      clearInterval(timer);
+    };
+  }, [tokenUpdatedAt, serverOffset, pb, fetchSettings]);
 
   // --- Teacher Actions ---
   const createTeacher = async (payload: TeacherPayload) => {
@@ -669,7 +680,7 @@ export const ExamDataProvider = ({ children }: { children: ReactNode }) => {
     try {
       const res = await fetch(`${pb.baseUrl}/api/student/generate-exam-credentials`, {
         method: "POST",
-        headers: { 
+        headers: {
           "Content-Type": "application/json",
           "Authorization": pb.authStore.token
         },
@@ -679,44 +690,44 @@ export const ExamDataProvider = ({ children }: { children: ReactNode }) => {
         const data = await res.json();
         const cred = data.credentials?.[0];
         if (cred) {
-          setStudents(prev => prev.map(item => item.id === id ? { 
-            ...item, 
-            examUsername: cred.examUsername, 
-            examPassword: cred.examPassword 
+          setStudents(prev => prev.map(item => item.id === id ? {
+            ...item,
+            examUsername: cred.examUsername,
+            examPassword: cred.examPassword
           } : item));
           return { examUsername: cred.examUsername, examPassword: cred.examPassword };
         }
       }
-    } catch (_) {}
+    } catch (_) { }
 
     const student = students.find(s => s.id === id);
     const nisn = student?.nisn || (student as any)?.username || id.substring(0, 8);
     const creds = generateExamCredentials(nisn, prefix);
-    
+
     await pb.collection("students").update(id, {
       examUsername: creds.examUsername,
       examPassword: creds.examPassword,
     });
 
-    setStudents(prev => prev.map(item => item.id === id ? { 
-      ...item, 
-      examUsername: creds.examUsername, 
-      examPassword: creds.examPassword 
+    setStudents(prev => prev.map(item => item.id === id ? {
+      ...item,
+      examUsername: creds.examUsername,
+      examPassword: creds.examPassword
     } : item));
 
     return creds;
   };
 
   const regenerateExamCredentialsBatch = async (
-    studentIds: string[], 
-    prefix = "TU", 
+    studentIds: string[],
+    prefix = "TU",
     onProgress?: (current: number, total: number) => void
   ) => {
     let usedFastEndpoint = false;
     try {
       const res = await fetch(`${pb.baseUrl}/api/student/generate-exam-credentials`, {
         method: "POST",
-        headers: { 
+        headers: {
           "Content-Type": "application/json",
           "Authorization": pb.authStore.token
         },

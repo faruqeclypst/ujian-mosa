@@ -219,79 +219,131 @@ cronAdd("autoFinishAndScore", "* * * * *", () => {
 // 🕒 3. ROTASI TOKEN UNIVERSAL (Setiap 10 Menit)
 cronAdd("rotateUniversalToken", "*/10 * * * *", () => {
     try {
-        const settings = $app.findFirstRecordByFilter("settings", "1=1");
-        if (!settings) return;
-
-        // Cek apakah ada ruangan ujian yang sedang aktif
-        let hasActiveRooms = false;
-        try {
-            const activeRooms = $app.findRecordsByFilter("exam_rooms", "status != 'archive' && isActive != false", "", 1, 0);
-            hasActiveRooms = activeRooms && activeRooms.length > 0;
-        } catch (re) {}
-
-        const currentToken = settings.getString("universal_token");
-        // Jika tidak ada ujian aktif dan sudah ada token, lewati agar hemat disk I/O
-        if (!hasActiveRooms && currentToken && currentToken.length === 6) {
-            return;
+        const MIN_ROTATE_AGE_MS = 9 * 60 * 1000 + 30 * 1000;
+        function parseUpdatedMs(raw) {
+            if (!raw) return NaN;
+            const s = String(raw).trim();
+            const iso = (s.indexOf("T") === -1 && s.indexOf(" ") !== -1) ? s.replace(" ", "T") : s;
+            return Date.parse(iso);
         }
 
-        const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-        let token = "";
-        for (let i = 0; i < 6; i++) token += chars.charAt(Math.floor(Math.random() * chars.length));
+        let rotatedToken = "";
+        $app.runInTransaction((txApp) => {
+            const list = txApp.findRecordsByFilter("settings", "1=1", "+created", 1, 0);
+            if (!list || list.length === 0) return;
+            const settings = list[0];
 
-        settings.set("universal_token", token);
-        settings.set("universal_token_updated_at", new Date().toISOString());
-        $app.save(settings);
+            // Cek apakah ada ruangan ujian yang sedang aktif
+            let hasActiveRooms = false;
+            try {
+                const activeRooms = txApp.findRecordsByFilter("exam_rooms", "status != 'archive' && isActive != false", "", 1, 0);
+                hasActiveRooms = activeRooms && activeRooms.length > 0;
+            } catch (re) {}
 
-        console.log("[CRON TOKEN] Token universal berhasil dirotasi:", token);
+            const currentToken = settings.getString("universal_token");
+            // Jika tidak ada ujian aktif dan sudah ada token, lewati agar hemat disk I/O
+            if (!hasActiveRooms && currentToken && currentToken.length === 6) {
+                return;
+            }
+
+            // Jangan timpa token bila baru saja dirotasi (< 9m 30s), misal oleh trigger klien
+            const prevUpdatedMs = parseUpdatedMs(settings.getString("universal_token_updated_at"));
+            if (currentToken && currentToken.length === 6 && !isNaN(prevUpdatedMs)) {
+                const ageMs = Date.now() - prevUpdatedMs;
+                if (ageMs >= 0 && ageMs < MIN_ROTATE_AGE_MS) {
+                    return;
+                }
+            }
+
+            const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+            let token = "";
+            for (let i = 0; i < 6; i++) token += chars.charAt(Math.floor(Math.random() * chars.length));
+
+            settings.set("universal_token", token);
+            settings.set("universal_token_updated_at", new Date().toISOString());
+            txApp.save(settings);
+            rotatedToken = token;
+        });
+
+        if (rotatedToken) {
+            console.log("[CRON TOKEN] Token universal berhasil dirotasi:", rotatedToken);
+        }
     } catch (e) {
         console.error("[CRON TOKEN ROTATION ERROR]:", e);
     }
 });
 
-// 🔄 ENDPOINT ROTASI TOKEN UNIVERSAL ON-DEMAND
-routerAdd("POST", "/api/rotate-token", (c) => {
-    try {
-        const settings = $app.findFirstRecordByFilter("settings", "1=1");
-        if (!settings) {
-            return c.json(404, { ok: false, error: "Settings tidak ditemukan" });
+// 🔄 ENDPOINT ROTASI TOKEN UNIVERSAL ON-DEMAND (Idempoten per 9m30s kecuali force=1)
+["POST", "GET"].forEach((method) => {
+    routerAdd(method, "/api/rotate-token", (c) => {
+        try {
+            try { c.setResponseHeader("Cache-Control", "no-store"); } catch (_) {}
+
+            const MIN_ROTATE_AGE_MS = 9 * 60 * 1000 + 30 * 1000;
+            function parseUpdatedMs(raw) {
+                if (!raw) return NaN;
+                const s = String(raw).trim();
+                const iso = (s.indexOf("T") === -1 && s.indexOf(" ") !== -1) ? s.replace(" ", "T") : s;
+                return Date.parse(iso);
+            }
+
+            let force = false;
+            try {
+                const info = c.requestInfo();
+                const qForce = String((info && info.query && info.query["force"]) || "").toLowerCase();
+                const bForce = !!(info && info.body && info.body["force"] === true);
+                force = bForce || qForce === "1" || qForce === "true";
+            } catch (_) {}
+
+            let notFound = false;
+            let outToken = "";
+            let outUpdatedAt = "";
+            let didRotate = false;
+
+            $app.runInTransaction((txApp) => {
+                const list = txApp.findRecordsByFilter("settings", "1=1", "+created", 1, 0);
+                if (!list || list.length === 0) {
+                    notFound = true;
+                    return;
+                }
+                const settings = list[0];
+                const prevToken = settings.getString("universal_token") || "";
+                const prevUpdatedStr = settings.getString("universal_token_updated_at") || settings.getString("updated") || "";
+                const prevUpdatedMs = parseUpdatedMs(prevUpdatedStr);
+
+                if (!force && prevToken.length === 6 && !isNaN(prevUpdatedMs)) {
+                    const ageMs = Date.now() - prevUpdatedMs;
+                    if (ageMs >= 0 && ageMs < MIN_ROTATE_AGE_MS) {
+                        outToken = prevToken;
+                        outUpdatedAt = prevUpdatedStr;
+                        didRotate = false;
+                        return;
+                    }
+                }
+
+                const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+                let token = "";
+                for (let i = 0; i < 6; i++) token += chars.charAt(Math.floor(Math.random() * chars.length));
+
+                const now = new Date().toISOString();
+                settings.set("universal_token", token);
+                settings.set("universal_token_updated_at", now);
+                txApp.save(settings);
+
+                outToken = token;
+                outUpdatedAt = now;
+                didRotate = true;
+            });
+
+            if (notFound) {
+                return c.json(404, { ok: false, error: "Settings tidak ditemukan" });
+            }
+
+            return c.json(200, { ok: true, token: outToken, updated_at: outUpdatedAt, rotated: didRotate });
+        } catch (err) {
+            return c.json(500, { ok: false, error: String((err && err.message) || err) });
         }
-
-        const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-        let token = "";
-        for (let i = 0; i < 6; i++) token += chars.charAt(Math.floor(Math.random() * chars.length));
-
-        const now = new Date().toISOString();
-        settings.set("universal_token", token);
-        settings.set("universal_token_updated_at", now);
-        $app.save(settings);
-
-        return c.json(200, { ok: true, token: token, updated_at: now });
-    } catch (err) {
-        return c.json(500, { ok: false, error: String((err && err.message) || err) });
-    }
-});
-
-routerAdd("GET", "/api/rotate-token", (c) => {
-    try {
-        const settings = $app.findFirstRecordByFilter("settings", "1=1");
-        if (!settings) {
-            return c.json(404, { ok: false, error: "Settings tidak ditemukan" });
-        }
-
-        const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-        let token = "";
-        for (let i = 0; i < 6; i++) token += chars.charAt(Math.floor(Math.random() * chars.length));
-
-        const now = new Date().toISOString();
-        settings.set("universal_token", token);
-        settings.set("universal_token_updated_at", now);
-        $app.save(settings);
-
-        return c.json(200, { ok: true, token: token, updated_at: now });
-    } catch (err) {
-        return c.json(500, { ok: false, error: String((err && err.message) || err) });
-    }
+    });
 });
 
 // 🕒 4. PENGARSIPAN OTOMATIS (Setiap jam 3 pagi)

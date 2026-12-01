@@ -12,14 +12,24 @@
  *    - Jika baris pertama "a. asdad" dan baris kedua "b. asdasdasdf", sub-pernyataan "a." tidak terhapus!
  */
 
+const WS_PATTERN = `[ \\t\\u00A0\\u200B\\uFEFF]`;
+const BULLET_CHARS = `[\\u2022\\u2023\\u25E6\\u2043\\u2219]`;
+
+// Penanda opsi wajib diikuti minimal 1 spasi (dan bukan digit setelah -/*) agar
+// angka desimal ("1.0 mol", "2.5"), rentang ("1-3"), rasio ("1:2"), maupun
+// bilangan negatif ("-5", "- 5") TIDAK pernah dianggap label opsi dan terpotong.
+const MARKER_CORE_PATTERN = `(?:(?:[a-eA-E1-9][\\.\\)\\:\\-]|\\([a-eA-E1-9]\\))${WS_PATTERN}+|[-*]${WS_PATTERN}+(?![\\d.,])|${BULLET_CHARS}${WS_PATTERN}*)`;
+
 // Regex untuk mendeteksi awalan label opsi tunggal atau sub-item (misal: "A. ", "a. ", "B) ", "1. ", "• ")
-export const SINGLE_PREFIX_REGEX = /^[ \t\u00A0\u200B\uFEFF]*(?:(?:[a-eA-E][\.\)\:\-]|[1-9][\.\)\:\-]|\([a-eA-E1-9]\)|[\u2022\u2023\u25E6\u2043\u2219\-\*]))+[ \t\u00A0\u200B\uFEFF]*/;
+export const SINGLE_PREFIX_REGEX = new RegExp(`^${WS_PATTERN}*${MARKER_CORE_PATTERN}`);
 
 // Alias untuk kompatibilitas
 export const CHOICE_PREFIX_REGEX = SINGLE_PREFIX_REGEX;
 
 // Regex untuk mendeteksi double prefix pada baris pertama (misal: "a.  a. asdad" atau "b.  (1) asdad")
-export const DOUBLE_PREFIX_REGEX = /^[ \t\u00A0\u200B\uFEFF]*(?:[a-eA-E][\.\)\:\-]|\([a-eA-E]\))[ \t\u00A0\u200B\uFEFF]+(?=(?:[a-eA-E][\.\)\:\-]|[1-9][\.\)\:\-]|\([a-eA-E1-9]\)|[\u2022\u2023\u25E6\u2043\u2219\-\*])[ \t\u00A0\u200B\uFEFF]*)/;
+export const DOUBLE_PREFIX_REGEX = new RegExp(
+  `^${WS_PATTERN}*(?:[a-eA-E][\\.\\)\\:\\-]|\\([a-eA-E]\\))${WS_PATTERN}+(?=${MARKER_CORE_PATTERN})`
+);
 
 export const LEADING_WHITESPACE_REGEX = /^[ \t\u00A0\u200B\uFEFF]+/;
 
@@ -190,17 +200,17 @@ export function sanitizeChoiceContent(html: string): string {
   // 2. Fallback regex untuk environment tanpa DOMParser
   let result = html;
   result = result.replace(/<\/?h[1-6][^>]*>/gi, "<p>");
-  result = result.replace(/<\/?(?:em|i|u|s|strike|font|mark)[^>]*>/gi, "");
+  result = result.replace(/<\/?(?:em|i|u|s|strike|font|mark)(?=\s|>|\/)[^>]*>/gi, "");
   result = result.replace(/\s+(?:style|align)="[^"]*"/gi, "");
   result = result.replace(/\s*class="[^"]*ql-align-[^"]*"/gi, "");
   result = result.replace(/&nbsp;/gi, " ");
   result = result.replace(/[\u00A0\u200B\uFEFF]/g, " ");
 
-  const hasSubsequentMarkersFallback = /(?:<p[^>]*>|<br>|\n)[ \t]*(?:[b-eB-E][\.\)\:\-]|[2-9][\.\)\:\-]|\([b-eB-E2-9]\))/i.test(result);
+  const hasSubsequentMarkersFallback = /(?:<p[^>]*>|<br>|\n)[ \t]*(?:(?:[b-eB-E2-9][\.\)\:\-]|\([b-eB-E2-9]\))[ \t]+|[-*][ \t]+(?![\d.,])|[\u2022\u2023\u25E6\u2043\u2219])/i.test(result);
   if (!hasSubsequentMarkersFallback) {
-    result = result.replace(/(<p[^>]*>)[ \t]*(?:[a-eA-E][\.\)\:\-]|[1-5][\.\)\:\-]|\([a-eA-E1-5]\)|[\u2022\u2023\u25E6\u2043\u2219\-\*])[ \t]*/gi, "$1");
+    result = result.replace(/(<p[^>]*>)[ \t]*(?:(?:[a-eA-E1-5][\.\)\:\-]|\([a-eA-E1-5]\))[ \t]+|[-*][ \t]+(?![\d.,])|[\u2022\u2023\u25E6\u2043\u2219][ \t]*)/gi, "$1");
   } else {
-    result = result.replace(/(<p[^>]*>)[ \t]*(?:[a-eA-E][\.\)\:\-]|\([a-eA-E]\))[ \t]+(?=(?:[a-eA-E][\.\)\:\-]|[1-9][\.\)\:\-]|\([a-eA-E1-9]\)|[\u2022\u2023\u25E6\u2043\u2219\-\*]))/gi, "$1");
+    result = result.replace(/(<p[^>]*>)[ \t]*(?:[a-eA-E][\.\)\:\-]|\([a-eA-E]\))[ \t]+(?=(?:(?:[a-eA-E1-9][\.\)\:\-]|\([a-eA-E1-9]\))[ \t]+|[-*][ \t]+(?![\d.,])|[\u2022\u2023\u25E6\u2043\u2219]))/gi, "$1");
   }
   result = result.replace(/(<p[^>]*>)[ \t]+/gi, "$1");
 

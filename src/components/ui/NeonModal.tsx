@@ -70,6 +70,7 @@ export interface NeonModalProps {
   noPadding?: boolean;
   className?: string;
   bodyClassName?: string;
+  footerClassName?: string;
 }
 
 export interface NeonModalHeaderProps {
@@ -139,7 +140,7 @@ export const NeonModalHeader: React.FC<NeonModalHeaderProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="h-7 w-7 rounded-lg inline-flex items-center justify-center text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-850 border border-transparent hover:border-neutral-200 dark:hover:border-neutral-800 transition-colors focus:outline-hidden cursor-pointer"
+            className="h-7 w-7 rounded-lg inline-flex items-center justify-center text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-850 border border-transparent hover:border-neutral-200 dark:hover:border-neutral-800 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 cursor-pointer"
             aria-label="Tutup modal"
           >
             <X className="h-4 w-4" />
@@ -164,7 +165,7 @@ export const NeonModalBody: React.FC<NeonModalBodyProps> = ({
   return (
     <div
       className={cn(
-        "flex-1 min-h-0 overflow-y-auto overflow-x-hidden focus:outline-hidden",
+        "flex-1 min-h-0 overflow-y-auto overflow-x-hidden focus:outline-none",
         !noPadding && "p-5 sm:p-6 space-y-4",
         className
       )}
@@ -270,8 +271,33 @@ export const NeonModal: React.FC<NeonModalProps> & {
   noPadding = false,
   className,
   bodyClassName,
+  footerClassName,
 }) => {
   const sizeClass = SIZE_CLASSES[size] || SIZE_CLASSES.md;
+  const renderedFooter =
+    hideFooter || footer === null
+      ? null
+      : footer !== undefined
+        ? React.isValidElement(footer) && footer.type === NeonModalFooter
+          ? footer
+          : (
+            <NeonModalFooter className={footerClassName}>
+              {footer}
+            </NeonModalFooter>
+          )
+        : (
+          <NeonModalFooter
+            className={footerClassName}
+            onCancel={onClose}
+            formId={formId}
+            cancelLabel={cancelLabel}
+            submitLabel={submitLabel}
+            isSubmitting={isSubmitting}
+            isSubmitDisabled={isSubmitDisabled}
+            submitVariant={submitVariant}
+            submitColor={submitColor}
+          />
+        );
 
   const content = (
     <>
@@ -297,29 +323,14 @@ export const NeonModal: React.FC<NeonModalProps> & {
         )
       )}
 
-      {!hideFooter && (
-        footer !== undefined ? (
-          footer
-        ) : (
-          <NeonModalFooter
-            onCancel={onClose}
-            formId={formId}
-            cancelLabel={cancelLabel}
-            submitLabel={submitLabel}
-            isSubmitting={isSubmitting}
-            isSubmitDisabled={isSubmitDisabled}
-            submitVariant={submitVariant}
-            submitColor={submitColor}
-          />
-        )
-      )}
+      {renderedFooter}
     </>
   );
 
   return (
     <DialogPrimitive.Root open={isOpen} onOpenChange={(open) => { if (!open && !isSubmitting) onClose(); }}>
       <DialogPrimitive.Portal>
-        <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-black/60 dark:bg-black/75 backdrop-blur-xs data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out data-[state=open]:fade-in" />
+        <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-black/60 dark:bg-black/75 backdrop-blur-sm data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out data-[state=open]:fade-in" />
         <DialogPrimitive.Content
           className={cn(
             "fixed left-1/2 top-1/2 z-50 -translate-x-1/2 -translate-y-1/2",
@@ -331,7 +342,7 @@ export const NeonModal: React.FC<NeonModalProps> & {
             "bg-white dark:bg-[#0c0d0e]",
             "border border-neutral-200/90 dark:border-neutral-800",
             "rounded-2xl shadow-2xl",
-            "duration-150 focus:outline-hidden",
+            "duration-150 focus:outline-none",
             "data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out data-[state=open]:fade-in data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95",
             className
           )}
