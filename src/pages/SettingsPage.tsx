@@ -801,7 +801,7 @@ const SettingsPage = () => {
                 logo_url: finalLogoUrl
               });
             }
-          } catch (_) {}
+          } catch (_) { }
         }
       }
 
