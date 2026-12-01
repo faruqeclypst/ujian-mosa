@@ -32,7 +32,7 @@ import type { StudentData, ClassData } from "../../types/exam";
 import { useTenant } from "../../context/TenantContext";
 import { useExamData } from "../../context/ExamDataContext";
 import { generateExamUsername } from "../../utils/examCredentials";
-import { getStudentPortalOrigin, encodeStudentCardVerifyPayload } from "../../utils/domainHelper";
+import { STUDENT_CARD_QR_PREFIX, encodeStudentCardVerifyPayload } from "../../utils/domainHelper";
 
 // Pengaturan kop kartu yang disimpan di browser (bukan database): logo kiri
 // hasil unggahan + nama & NIP pejabat penandatangan. Sengaja hanya tiga ini
@@ -117,7 +117,6 @@ export const PrintExamCardsDialog = ({
     const roomVal = st.room || defaultRoom;
     const sessionVal = st.session || defaultSession;
 
-    const portalOrigin = getStudentPortalOrigin(school?.slug);
     const token = encodeStudentCardVerifyPayload({
       id: st.id,
       u: username,
@@ -130,7 +129,9 @@ export const PrintExamCardsDialog = ({
       sn: school?.name || "",
     });
 
-    return `${portalOrigin}/verifikasi-kartu?code=${encodeURIComponent(token)}`;
+    // QR berisi TEKS biasa (bukan URL): hasil pindai tampil sebagai teks
+    // dan tidak membuka portal. Token verifikasi tetap sama seperti dulu.
+    return `${STUDENT_CARD_QR_PREFIX}${token}`;
   };
 
   // Pengaturan Cepat

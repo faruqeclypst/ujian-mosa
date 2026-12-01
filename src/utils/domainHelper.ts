@@ -103,6 +103,14 @@ export const getStudentExamUrl = (slug?: string | null): string => {
 };
 
 /**
+ * Prefiks teks QR kartu ujian. QR SENGAJA berisi teks biasa (bukan URL)
+ * agar hasil pindai dari aplikasi kamera/HP lain tampil sebagai teks dan
+ * TIDAK membuka portal ujian — menutup celah login browser biasa dari
+ * kartu. Pemindai resmi (Exambro) membaca token setelah prefiks ini.
+ */
+export const STUDENT_CARD_QR_PREFIX = "EXAMKU · KARTU UJIAN · ";
+
+/**
  * Verification payload for printed student cards (NO PASSWORDS)
  */
 export interface StudentCardVerificationData {
@@ -165,7 +173,13 @@ export const decodeStudentCardVerifyPayload = (token: string): StudentCardVerifi
  */
 export const parseStudentQrCodeText = (text: string): { u: string; name?: string } | null => {
   if (!text) return null;
-  const trimmed = text.trim();
+  let trimmed = text.trim();
+
+  // 0. QR kartu format teks (EXAMKU · KARTU UJIAN · <token>): kupas prefiks,
+  //    sisanya adalah token verifikasi biasa yang diproses langkah 2.
+  if (trimmed.startsWith(STUDENT_CARD_QR_PREFIX)) {
+    trimmed = trimmed.slice(STUDENT_CARD_QR_PREFIX.length).trim();
+  }
 
   // 1. Jika URL /verifikasi-kartu?code=...
   if (trimmed.includes("verifikasi-kartu") || trimmed.includes("verify-card") || trimmed.includes("code=")) {

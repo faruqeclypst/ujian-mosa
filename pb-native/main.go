@@ -160,6 +160,95 @@ func clientIP(e *core.RequestEvent) string {
 }
 
 // ---------------------------------------------------------------------------
+// Penegakan "Wajib Exambro" di login SISWA (server-side)
+// ---------------------------------------------------------------------------
+// Guard frontend (ExambroGuard.tsx) hanya memblokir tampilan; endpoint login
+// native sebelumnya tidak memeriksa klien sama sekali, jadi siswa bisa login
+// dari browser biasa lewat API langsung. Di sini /api/fast-login dan
+// /api/student/exam-login (keduanya khusus siswa) menolak User-Agent di luar
+// allowlist bila settings tenant is_exambro_enabled = true.
+// Login guru/staf lewat auth PocketBase standar TIDAK melewati handler ini.
+//
+// Daftar token HARUS konsisten dengan ALLOWED_USER_AGENTS di
+// src/components/auth/ExambroGuard.tsx. Hasil verifikasi log login produksi
+// (2026-12-01): satu-satunya UA Exambro asli yang beredar adalah
+// "MosaExambro/2.0 (Android)"; SEB iOS memakai token "SEB/<versi>" dan SEB
+// desktop "SafeExamBrowser". Token "wv" polos SENGAJA tidak diterima —
+// semua WebView aplikasi lain (termasuk browser dalam aplikasi Instagram)
+// memuat token itu; "seb" polos diganti "seb/" (format token SEB asli).
+
+var exambroAllowedTokens = []string{
+	"mosaexambro",
+	"exambro",
+	"exambrowser",
+	"exambroandroid",
+	"protected_exambro",
+	"exambro_klas",
+	"safeexambrowser",
+	"seb/",
+}
+
+func uaAllowedExambro(ua string) bool {
+	u := strings.ToLower(ua)
+	// APK usang tetap ditolak walau memuat token exambro (samakan frontend).
+	if strings.Contains(u, "mosaexambro/1.0") {
+		return false
+	}
+	for _, t := range exambroAllowedTokens {
+		if strings.Contains(u, t) {
+			return true
+		}
+	}
+	return false
+}
+
+var (
+	exambroCacheMu  sync.Mutex
+	exambroCacheVal bool
+	exambroCacheAt  time.Time
+	exambroCacheOK  bool
+)
+
+// exambroRequired membaca settings tenant (record pertama menurut created,
+// sama seperti frontend) dengan cache 30 detik agar badai login tidak
+// menambah query per request. Error dikembalikan agar pemanggil fail-open.
+func exambroRequired(app *pocketbase.PocketBase) (bool, error) {
+	exambroCacheMu.Lock()
+	defer exambroCacheMu.Unlock()
+	if exambroCacheOK && time.Since(exambroCacheAt) < 30*time.Second {
+		return exambroCacheVal, nil
+	}
+	recs, err := app.FindRecordsByFilter("settings", "", "created", 1, 0)
+	if err != nil {
+		return false, err
+	}
+	val := false
+	if len(recs) > 0 {
+		val = recs[0].GetBool("is_exambro_enabled")
+	}
+	exambroCacheVal, exambroCacheAt, exambroCacheOK = val, time.Now(), true
+	return val, nil
+}
+
+// exambroBlocked mengembalikan true bila login siswa ini harus ditolak:
+// setting aktif DAN User-Agent tidak lolos allowlist. Kegagalan membaca
+// settings bersifat fail-open (dicatat di log) agar glitch sesaat tidak
+// mengunci siswa yang sah.
+func exambroBlocked(app *pocketbase.PocketBase, e *core.RequestEvent) bool {
+	req, err := exambroRequired(app)
+	if err != nil {
+		log.Println("[EXAMBRO_GATE] gagal baca settings, fail-open:", err)
+		return false
+	}
+	if !req {
+		return false
+	}
+	return !uaAllowedExambro(e.Request.Header.Get("User-Agent"))
+}
+
+const exambroBlockedMsg = "Login siswa wajib melalui aplikasi Exambro atau Safe Exam Browser (SEB). Akses dari browser biasa dinonaktifkan oleh sekolah."
+
+// ---------------------------------------------------------------------------
 // Handler
 // ---------------------------------------------------------------------------
 
@@ -168,6 +257,12 @@ func fastLoginHandler(app *pocketbase.PocketBase) func(e *core.RequestEvent) err
 		e.Response.Header().Set("Access-Control-Allow-Origin", "*")
 		e.Response.Header().Set("Access-Control-Allow-Methods", "POST, OPTIONS")
 		e.Response.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
+
+		// Penegakan Wajib Exambro (server-side) — sebelum rate limit agar
+		// request tertolak tidak memakan kuota percobaan akun.
+		if exambroBlocked(app, e) {
+			return e.JSON(http.StatusForbidden, map[string]string{"message": exambroBlockedMsg})
+		}
 
 		pepper := getPepper(app)
 		if pepper == "" {
@@ -270,6 +365,12 @@ func examOptionsHandler(e *core.RequestEvent) error {
 func examLoginHandler(app *pocketbase.PocketBase) func(e *core.RequestEvent) error {
 	return func(e *core.RequestEvent) error {
 		setExamCORS(e)
+
+		// Penegakan Wajib Exambro (server-side) untuk login kartu ujian.
+		if exambroBlocked(app, e) {
+			return e.JSON(http.StatusForbidden, map[string]any{
+				"ok": false, "message": exambroBlockedMsg})
+		}
 
 		var body struct {
 			Username string `json:"username"`

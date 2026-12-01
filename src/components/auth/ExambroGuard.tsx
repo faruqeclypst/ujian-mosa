@@ -3,17 +3,22 @@ import { ReactNode } from "react";
 import { useTenant } from "../../context/TenantContext";
 import { APP_DISPLAY_VERSION } from "../../utils/version";
 
-// List of allowed user agents (case-insensitive substrings)
+// List of allowed user agents (case-insensitive substrings).
+// HARUS konsisten dengan exambroAllowedTokens di pb-native/main.go
+// (penegakan server di /api/fast-login & /api/student/exam-login).
+// "wv" polos SENGAJA tidak diterima: semua WebView aplikasi lain memuat
+// token itu (termasuk browser dalam aplikasi Instagram — terbukti dari log
+// login produksi 2026-12-01). SEB diterima via token aslinya:
+// "SafeExamBrowser" (desktop) atau "SEB/<versi>" (iOS).
 const ALLOWED_USER_AGENTS = [
   "mosaexambro",
   "exambro",
   "exambrowser",
   "exambroandroid",
-  "wv",
   "protected_exambro",
-  "seb",
+  "exambro_klas",
   "safeexambrowser",
-  "exambro_klas"
+  "seb/"
 ];
 
 interface ExambroGuardProps {
