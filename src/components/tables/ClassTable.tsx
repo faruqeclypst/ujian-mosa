@@ -54,18 +54,18 @@ export const ClassTable = ({
           <span className="sm:hidden">Nama Kelas</span>
         </span>
       ),
-      className: "w-[55%] min-w-[200px]",
-      headerClassName: "w-[55%] min-w-[200px]",
+      className: "w-auto min-w-0",
+      headerClassName: "w-auto min-w-0 whitespace-nowrap",
       render: (cls) => {
         const count = studentCounts[cls.id] || 0;
         return (
-          <div className="flex items-center gap-2.5 py-0.5">
+          <div className="flex items-center gap-2 sm:gap-2.5 py-0.5 min-w-0">
             <div className="h-7 w-7 rounded-md bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border border-emerald-500/20 flex items-center justify-center shrink-0">
               <GraduationCap className="h-4 w-4" />
             </div>
-            <div className="flex flex-col min-w-0">
+            <div className="flex flex-col min-w-0 flex-1">
               <span 
-                className="font-semibold text-neutral-900 dark:text-neutral-100 text-sm leading-tight truncate hover:underline cursor-pointer"
+                className="font-semibold text-neutral-900 dark:text-neutral-100 text-[13px] sm:text-sm leading-tight truncate hover:underline cursor-pointer"
                 onClick={() => onEdit(cls)}
                 title={`Edit data ${cls.name}`}
               >
@@ -86,8 +86,8 @@ export const ClassTable = ({
     {
       key: "student_count",
       header: "Jumlah Siswa",
-      className: "hidden sm:table-cell w-[30%] min-w-[150px] whitespace-nowrap",
-      headerClassName: "hidden sm:table-cell w-[30%] min-w-[150px] whitespace-nowrap",
+      className: "hidden sm:table-cell sm:w-[28%] sm:min-w-[150px] whitespace-nowrap",
+      headerClassName: "hidden sm:table-cell sm:w-[28%] sm:min-w-[150px] whitespace-nowrap",
       render: (cls) => {
         const count = studentCounts[cls.id] || 0;
         return (
@@ -101,8 +101,8 @@ export const ClassTable = ({
     {
       key: "actions",
       header: "Aksi",
-      className: "w-[15%] min-w-[110px] text-right shrink-0 whitespace-nowrap",
-      headerClassName: "w-[15%] min-w-[110px] text-right shrink-0 whitespace-nowrap",
+      className: "w-[84px] sm:w-[120px] text-right shrink-0 whitespace-nowrap",
+      headerClassName: "w-[84px] sm:w-[120px] text-right shrink-0 whitespace-nowrap",
       align: "right",
       render: (cls) => (
         <div className="flex justify-end items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>

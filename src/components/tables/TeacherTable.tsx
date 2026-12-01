@@ -55,35 +55,35 @@ export const TeacherTable = ({
 
   const columns: NeonTableColumn<Teacher>[] = useMemo(() => [
     { 
-      key: "name", 
-      header: `Nama ${terminology.teacher} & Identitas`, 
-      className: "w-[40%] min-w-[200px]",
-      headerClassName: "w-[40%] min-w-[200px] whitespace-nowrap",
+      key: "name",
+      header: `Nama ${terminology.teacher} & Identitas`,
+      className: "w-auto min-w-0",
+      headerClassName: "w-auto min-w-0 whitespace-nowrap",
       render: (teacher) => {
         const initials = teacher.code || (teacher.name || "G").split(" ").map(n => n[0]).join("").substring(0, 2).toUpperCase();
         return (
-          <div className="flex items-center gap-2.5 py-0.5">
+          <div className="flex items-center gap-2 sm:gap-2.5 py-0.5 min-w-0">
             <Avatar className="h-7 w-7 border border-neutral-200 dark:border-neutral-800 shrink-0">
               <AvatarFallback className="bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 text-[10px] font-bold font-mono">
                 {initials}
               </AvatarFallback>
             </Avatar>
-            <div className="flex flex-col min-w-0">
+            <div className="flex flex-col min-w-0 flex-1">
               <span 
-                className="font-semibold text-neutral-900 dark:text-neutral-100 text-sm leading-tight truncate hover:underline cursor-pointer"
+                className="font-semibold text-neutral-900 dark:text-neutral-100 text-[13px] sm:text-sm leading-tight truncate hover:underline cursor-pointer"
                 onClick={() => onEdit(teacher)}
                 title={`Edit data ${teacher.name}`}
               >
                 {teacher.name}
               </span>
-              <div className="flex items-center gap-1.5 text-[11px] text-neutral-400 dark:text-neutral-500 font-mono mt-0.5 min-w-0">
+              <div className="flex items-center gap-1 sm:gap-1.5 text-[11px] text-neutral-400 dark:text-neutral-500 font-mono mt-0.5 min-w-0">
                 <span className="font-medium text-emerald-600 dark:text-emerald-400 shrink-0">
                   {teacher.username || teacher.code || "guru"}
                 </span>
                 <span className="hidden sm:inline text-neutral-300 dark:text-neutral-700">•</span>
                 <span className="hidden sm:inline">Kode: {teacher.code || "-"}</span>
                 {teacher.subjects && teacher.subjects.length > 0 && (
-                  <span className="sm:hidden font-sans text-neutral-600 dark:text-neutral-300 truncate max-w-[120px]">
+                  <span className="sm:hidden font-sans text-neutral-600 dark:text-neutral-300 truncate min-w-0">
                     • {teacher.subjects.join(", ")}
                   </span>
                 )}
@@ -96,8 +96,8 @@ export const TeacherTable = ({
     { 
       key: "contact",
       header: "Kontak",
-      className: "hidden md:table-cell w-[24%] min-w-[130px]",
-      headerClassName: "hidden md:table-cell w-[24%] min-w-[130px] whitespace-nowrap",
+      className: "hidden md:table-cell md:w-[22%] md:min-w-[130px]",
+      headerClassName: "hidden md:table-cell md:w-[22%] md:min-w-[130px] whitespace-nowrap",
       render: (teacher) => (
         <div className="flex flex-col gap-0.5 py-0.5 font-mono text-[11px] min-w-0">
           {teacher.email ? (
@@ -121,8 +121,8 @@ export const TeacherTable = ({
     { 
       key: "subjects", 
       header: terminology.subject, 
-      className: "hidden sm:table-cell w-[24%] min-w-[130px]",
-      headerClassName: "hidden sm:table-cell w-[24%] min-w-[130px] whitespace-nowrap",
+      className: "hidden sm:table-cell sm:w-[24%] sm:min-w-[130px]",
+      headerClassName: "hidden sm:table-cell sm:w-[24%] sm:min-w-[130px] whitespace-nowrap",
       render: (teacher) => {
         const subjects = teacher.subjects || [];
         if (subjects.length === 0) {
@@ -146,8 +146,8 @@ export const TeacherTable = ({
     {
       key: "actions",
       header: "Aksi",
-      className: "w-[12%] min-w-[100px] text-right shrink-0 whitespace-nowrap",
-      headerClassName: "w-[12%] min-w-[100px] text-right shrink-0 whitespace-nowrap",
+      className: "w-[84px] sm:w-[124px] text-right shrink-0 whitespace-nowrap",
+      headerClassName: "w-[84px] sm:w-[124px] text-right shrink-0 whitespace-nowrap",
       align: "right",
       render: (teacher) => (
         <div className="flex justify-end items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>

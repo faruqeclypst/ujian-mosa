@@ -2472,7 +2472,7 @@ const QuestionsPage = () => {
               selectedKeys={selectedIds}
               onSelectionChange={setSelectedIds}
               batchActions={
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <span className="text-xs font-medium text-neutral-600 dark:text-neutral-300">
                     {selectedIds.length} terpilih:
                   </span>

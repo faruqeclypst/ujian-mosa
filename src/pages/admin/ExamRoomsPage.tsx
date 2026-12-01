@@ -1291,8 +1291,8 @@ const ExamRoomsPage = () => {
     {
       key: "room_name",
       header: "Ruang Ujian",
-      className: "w-[50%] min-w-[200px]",
-      headerClassName: "w-[50%] min-w-[200px] whitespace-nowrap",
+      className: "w-auto min-w-0",
+      headerClassName: "w-auto min-w-0 whitespace-nowrap",
       render: (room) => {
         const meta = getRoomScheduleMeta(room);
 
@@ -1416,8 +1416,8 @@ const ExamRoomsPage = () => {
     {
       key: "schedule",
       header: "Jadwal & Kelas",
-      className: "hidden md:table-cell w-[35%] min-w-[170px]",
-      headerClassName: "hidden md:table-cell w-[35%] min-w-[170px] whitespace-nowrap",
+      className: "hidden md:table-cell md:w-[36%] md:min-w-[170px]",
+      headerClassName: "hidden md:table-cell md:w-[36%] md:min-w-[170px] whitespace-nowrap",
       render: (room) => {
         const meta = getRoomScheduleMeta(room);
         const classList = meta.classList;
@@ -1541,8 +1541,8 @@ const ExamRoomsPage = () => {
     {
       key: "actions",
       header: "Aksi",
-      className: "w-[15%] min-w-[110px] text-right shrink-0 whitespace-nowrap",
-      headerClassName: "w-[15%] min-w-[110px] text-right shrink-0 whitespace-nowrap",
+      className: "w-[88px] sm:w-[124px] text-right shrink-0 whitespace-nowrap",
+      headerClassName: "w-[88px] sm:w-[124px] text-right shrink-0 whitespace-nowrap",
       align: "right",
       render: (room) => {
         const owner = isOwner(room);

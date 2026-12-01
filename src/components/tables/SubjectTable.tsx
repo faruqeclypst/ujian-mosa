@@ -50,16 +50,16 @@ export const SubjectTable = ({
           <span className="sm:hidden">{terminology.subject}</span>
         </span>
       ),
-      className: "w-[60%] min-w-[200px]",
-      headerClassName: "w-[60%] min-w-[200px] whitespace-nowrap",
+      className: "w-auto min-w-0",
+      headerClassName: "w-auto min-w-0 whitespace-nowrap",
       render: (subject) => (
-        <div className="flex items-center gap-2.5 py-0.5">
+        <div className="flex items-center gap-2 sm:gap-2.5 py-0.5 min-w-0">
           <div className="h-7 w-7 rounded-md bg-sky-500/10 text-sky-700 dark:text-sky-400 border border-sky-500/20 flex items-center justify-center shrink-0">
             <BookOpen className="h-4 w-4" />
           </div>
-          <div className="flex flex-col min-w-0">
+          <div className="flex flex-col min-w-0 flex-1">
             <span 
-              className="font-semibold text-neutral-900 dark:text-neutral-100 text-sm leading-tight truncate hover:underline cursor-pointer"
+              className="font-semibold text-neutral-900 dark:text-neutral-100 text-[13px] sm:text-sm leading-tight truncate hover:underline cursor-pointer"
               onClick={() => onEdit(subject)}
               title={`Edit data ${subject.name}`}
             >
@@ -79,8 +79,8 @@ export const SubjectTable = ({
     {
       key: "status",
       header: "Status",
-      className: "hidden sm:table-cell w-[25%] min-w-[120px]",
-      headerClassName: "hidden sm:table-cell w-[25%] min-w-[120px] whitespace-nowrap",
+      className: "hidden sm:table-cell sm:w-[25%] sm:min-w-[120px]",
+      headerClassName: "hidden sm:table-cell sm:w-[25%] sm:min-w-[120px] whitespace-nowrap",
       render: () => (
         <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border border-emerald-500/20">
           Tersinkron
@@ -90,8 +90,8 @@ export const SubjectTable = ({
     {
       key: "actions",
       header: "Aksi",
-      className: "w-[15%] min-w-[100px] text-right shrink-0 whitespace-nowrap",
-      headerClassName: "w-[15%] min-w-[100px] text-right shrink-0 whitespace-nowrap",
+      className: "w-[84px] sm:w-[104px] text-right shrink-0 whitespace-nowrap",
+      headerClassName: "w-[84px] sm:w-[104px] text-right shrink-0 whitespace-nowrap",
       align: "right",
       render: (subject) => (
         <div className="flex justify-end items-center gap-1" onClick={(e) => e.stopPropagation()}>

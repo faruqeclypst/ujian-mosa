@@ -1622,7 +1622,7 @@ const StudentsPage = () => {
               ? `${selectedIds.length.toLocaleString("id-ID")} ${terminology.student.toLowerCase()} terpilih (semua sesuai filter)`
               : `${selectedIds.length} ${terminology.student.toLowerCase()} terpilih di halaman ini`}
           </span>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {!selectAllActive && (
               <button
                 onClick={handleSelectAllFiltered}

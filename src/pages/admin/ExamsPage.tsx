@@ -1852,8 +1852,8 @@ const ExamsPage = () => {
     {
       key: "title",
       header: "Judul Bank Soal",
-      className: "w-[55%] min-w-[200px]",
-      headerClassName: "w-[55%] min-w-[200px] whitespace-nowrap",
+      className: "w-auto min-w-0",
+      headerClassName: "w-auto min-w-0 whitespace-nowrap",
       render: (exam) => {
         const qCount = questionCounts[exam.id] || 0;
         const subject = subjects.find((s: any) => s.id === exam.subjectId)?.name || (exam as any).subjectName || "-";
@@ -1913,8 +1913,8 @@ const ExamsPage = () => {
     {
       key: "subject",
       header: terminology.subject,
-      className: "hidden sm:table-cell w-[30%] min-w-[150px]",
-      headerClassName: "hidden sm:table-cell w-[30%] min-w-[150px] whitespace-nowrap",
+      className: "hidden sm:table-cell sm:w-[28%] sm:min-w-[150px]",
+      headerClassName: "hidden sm:table-cell sm:w-[28%] sm:min-w-[150px] whitespace-nowrap",
       render: (exam) => {
         const subject = subjects.find((s: any) => s.id === exam.subjectId)?.name || (exam as any).subjectName || "-";
         const teacher = teachers.find((t: any) => t.id === exam.teacherId);
@@ -1937,8 +1937,8 @@ const ExamsPage = () => {
     {
       key: "actions",
       header: "Aksi",
-      className: "w-[15%] min-w-[110px] text-right shrink-0 whitespace-nowrap",
-      headerClassName: "w-[15%] min-w-[110px] text-right shrink-0 whitespace-nowrap",
+      className: "w-[88px] sm:w-[124px] text-right shrink-0 whitespace-nowrap",
+      headerClassName: "w-[88px] sm:w-[124px] text-right shrink-0 whitespace-nowrap",
       align: "right",
       render: (exam) => {
         const owner = isOwner(exam);

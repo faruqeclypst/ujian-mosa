@@ -95,12 +95,12 @@ export const StudentTable = ({
     { 
       key: "name", 
       header: `Nama ${terminology.student} & Identitas`, 
-      className: "w-[52%] min-w-[200px]",
-      headerClassName: "w-[52%] min-w-[200px] whitespace-nowrap",
+      className: "w-auto min-w-0",
+      headerClassName: "w-auto min-w-0 whitespace-nowrap",
       render: (student) => {
         const initials = (student.name || "S").split(" ").map(n => n[0]).join("").substring(0, 2).toUpperCase();
         return (
-          <div className="flex items-center gap-2.5 py-0.5">
+          <div className="flex items-center gap-2 sm:gap-2.5 py-0.5 min-w-0">
             <Avatar className="h-7 w-7 border border-neutral-200 dark:border-neutral-800 shrink-0">
               {student.photo && <AvatarImage src={student.photo} alt={student.name} className="object-cover" />}
               <AvatarFallback className={cn(
@@ -110,20 +110,20 @@ export const StudentTable = ({
                 {initials}
               </AvatarFallback>
             </Avatar>
-            <div className="flex flex-col min-w-0">
+            <div className="flex flex-col min-w-0 flex-1">
               <span 
-                className="font-semibold text-neutral-900 dark:text-neutral-100 text-sm leading-tight truncate hover:underline cursor-pointer"
+                className="font-semibold text-neutral-900 dark:text-neutral-100 text-[13px] sm:text-sm leading-tight truncate hover:underline cursor-pointer"
                 onClick={() => onEdit(student)}
                 title={`Edit data ${student.name}`}
               >
                 {student.name}
               </span>
-              <div className="flex items-center gap-1.5 text-[11px] text-neutral-400 dark:text-neutral-500 font-mono mt-0.5 min-w-0">
+              <div className="flex items-center gap-1 sm:gap-1.5 text-[11px] text-neutral-400 dark:text-neutral-500 font-mono mt-0.5 min-w-0">
                 <span className="font-medium text-emerald-600 dark:text-emerald-400 shrink-0">
                   {student.nisn || "---"}
                 </span>
                 {/* Info Kelas di mobile saat kolom kelas disembunyikan */}
-                <span className="sm:hidden text-neutral-700 dark:text-neutral-300 font-sans font-medium truncate max-w-[120px]">
+                <span className="sm:hidden text-neutral-700 dark:text-neutral-300 font-sans font-medium truncate min-w-0">
                   • {classes.find(c => c.id === student.classId)?.name || (student.classId === "ALUMNI" ? "Alumni" : "-")}
                 </span>
                 {(student.birthPlace || student.birthDate) && (
@@ -143,8 +143,8 @@ export const StudentTable = ({
     { 
       key: "classId", 
       header: terminology.class, 
-      className: "hidden sm:table-cell w-[26%] min-w-[120px]",
-      headerClassName: "hidden sm:table-cell w-[26%] min-w-[120px] whitespace-nowrap",
+      className: "hidden sm:table-cell sm:w-[26%] sm:min-w-[120px]",
+      headerClassName: "hidden sm:table-cell sm:w-[26%] sm:min-w-[120px] whitespace-nowrap",
       render: (student) => {
         const cls = classes.find(c => c.id === student.classId);
         const clsName = cls?.name || (student.classId === "ALUMNI" ? "Alumni" : `Tanpa ${terminology.class}`);
@@ -161,8 +161,8 @@ export const StudentTable = ({
       key: "gender", 
       header: "L/P", 
       align: "center",
-      className: "hidden md:table-cell text-center w-[10%] min-w-[50px]",
-      headerClassName: "hidden md:table-cell text-center w-[10%] min-w-[50px] whitespace-nowrap",
+      className: "hidden md:table-cell text-center md:w-[10%] md:min-w-[50px]",
+      headerClassName: "hidden md:table-cell text-center md:w-[10%] md:min-w-[50px] whitespace-nowrap",
       render: (student) => (
         <span className={cn(
           "inline-flex items-center justify-center h-5 w-5 rounded text-[10px] font-bold font-mono border",
@@ -177,8 +177,8 @@ export const StudentTable = ({
     {
       key: "actions",
       header: "Aksi",
-      className: "w-[12%] min-w-[80px] text-right shrink-0 whitespace-nowrap",
-      headerClassName: "w-[12%] min-w-[80px] text-right shrink-0 whitespace-nowrap",
+      className: "w-[84px] sm:w-[96px] text-right shrink-0 whitespace-nowrap",
+      headerClassName: "w-[84px] sm:w-[96px] text-right shrink-0 whitespace-nowrap",
       align: "right",
       render: (student) => {
         if (customActions) return customActions(student);

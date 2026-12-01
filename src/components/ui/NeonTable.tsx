@@ -233,6 +233,10 @@ export function NeonTable<T>({
 
   const startEntry = totalItems === 0 ? 0 : (safePage - 1) * pageSize + 1;
   const endEntry = Math.min(safePage * pageSize, totalItems);
+  const checkboxWidth = compact ? "36px" : "40px";
+  const checkboxCellClass = compact
+    ? "w-9 min-w-[36px] max-w-[36px] px-1.5 sm:px-2 text-center"
+    : "w-10 min-w-[40px] max-w-[40px] px-2 sm:px-2.5 text-center";
 
   return (
     <motion.div
@@ -265,56 +269,55 @@ export function NeonTable<T>({
 
       {/* ── Toolbar: Search & Filters ── */}
       {(onSearchChange !== undefined || filterSlot || actionSlot) && (
-        <div className="p-3.5 sm:px-6 border-b border-neutral-200 dark:border-neutral-800 bg-neutral-50/40 dark:bg-neutral-900/20 flex flex-col md:flex-row md:items-center justify-between gap-3">
-          <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 flex-1 min-w-0">
-            {/* Search Input Box */}
-            {onSearchChange !== undefined && (
-              <div className="relative w-full sm:w-56 md:w-64 sm:min-w-[140px] shrink">
-                <Search className="h-3.5 w-3.5 text-neutral-400 dark:text-neutral-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="text"
-                  value={searchValue || ""}
-                  onChange={(e) => onSearchChange(e.target.value)}
-                  placeholder={searchPlaceholder}
-                  className="w-full h-8 pl-8 pr-7 text-xs bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-md text-neutral-900 dark:text-neutral-100 placeholder:text-neutral-400 dark:placeholder:text-neutral-500 focus:outline-none focus:ring-1 focus:ring-neutral-400 dark:focus:ring-neutral-600 focus:border-neutral-400 dark:focus:border-neutral-600 transition-colors"
-                />
-                {searchValue && (
-                  <button
-                    type="button"
-                    onClick={() => onSearchChange("")}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 text-neutral-400 hover:text-neutral-600 dark:hover:text-neutral-200 p-0.5 rounded cursor-pointer"
-                    title="Hapus pencarian"
-                  >
-                    <X className="h-3 w-3" />
-                  </button>
-                )}
-              </div>
-            )}
+        <div className="p-3 sm:px-6 border-b border-neutral-200 dark:border-neutral-800 bg-neutral-50/40 dark:bg-neutral-900/20 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2.5 sm:gap-3">
+          {/* Search Input Box */}
+          {onSearchChange !== undefined && (
+            <div className="relative w-full sm:w-56 md:w-64 sm:min-w-[140px] shrink-0 sm:shrink">
+              <Search className="h-3.5 w-3.5 text-neutral-400 dark:text-neutral-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={searchValue || ""}
+                onChange={(e) => onSearchChange(e.target.value)}
+                placeholder={searchPlaceholder}
+                className="w-full h-8 pl-8 pr-7 text-xs bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-md text-neutral-900 dark:text-neutral-100 placeholder:text-neutral-400 dark:placeholder:text-neutral-500 focus:outline-none focus:ring-1 focus:ring-neutral-400 dark:focus:ring-neutral-600 focus:border-neutral-400 dark:focus:border-neutral-600 transition-colors"
+              />
+              {searchValue && (
+                <button
+                  type="button"
+                  onClick={() => onSearchChange("")}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-neutral-400 hover:text-neutral-600 dark:hover:text-neutral-200 p-0.5 rounded cursor-pointer"
+                  title="Hapus pencarian"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              )}
+            </div>
+          )}
 
-            {/* Filter Slot (e.g. status pills / select) */}
+          {/* Filter Slot + Right Toolbar Controls */}
+          <div className="flex flex-wrap items-center justify-between gap-2 w-full sm:w-auto sm:flex-1 min-w-0">
             {filterSlot && (
               <div className="flex flex-wrap items-center gap-1.5 min-w-0">
                 {filterSlot}
               </div>
             )}
-          </div>
 
-          {/* Right Toolbar Controls (Counts & Actions) */}
-          <div className="flex items-center gap-2 self-end md:self-auto shrink-0">
-            <span className="text-[11px] font-medium text-neutral-500 dark:text-neutral-400">
-              Total:{" "}
-              <strong className="text-neutral-900 dark:text-neutral-100 font-semibold font-mono">
-                {totalItems}
-              </strong>
-            </span>
-            {!title && actionSlot && <div>{actionSlot}</div>}
+            <div className="flex items-center gap-2 ml-auto shrink-0">
+              <span className="text-[11px] font-medium text-neutral-500 dark:text-neutral-400">
+                Total:{" "}
+                <strong className="text-neutral-900 dark:text-neutral-100 font-semibold font-mono">
+                  {totalItems}
+                </strong>
+              </span>
+              {!title && actionSlot && <div>{actionSlot}</div>}
+            </div>
           </div>
         </div>
       )}
 
       {/* ── Selection Action Banner (when items are selected) ── */}
       {selectable && selectedKeys.length > 0 && (
-        <div className="px-4 py-2 bg-blue-50/80 dark:bg-blue-950/40 border-b border-blue-200/70 dark:border-blue-900/50 flex flex-wrap items-center justify-between gap-2 text-xs text-blue-900 dark:text-blue-200 transition-colors">
+        <div className="px-3 sm:px-4 py-2 bg-blue-50/80 dark:bg-blue-950/40 border-b border-blue-200/70 dark:border-blue-900/50 flex flex-wrap items-center justify-between gap-2 text-xs text-blue-900 dark:text-blue-200 transition-colors">
           <div className="flex items-center gap-2">
             <span className="inline-flex items-center justify-center h-4 w-4 rounded bg-blue-600 text-white text-[10px] font-bold">
               ✓
@@ -334,7 +337,7 @@ export function NeonTable<T>({
 
           {/* Batch Actions Button Slot */}
           {batchActions && (
-            <div className="flex items-center gap-1.5">{batchActions}</div>
+            <div className="flex flex-wrap items-center gap-1.5">{batchActions}</div>
           )}
         </div>
       )}
@@ -348,23 +351,26 @@ export function NeonTable<T>({
               {/* Checkbox column */}
               {selectable && (
                 <th
+                  style={{ width: checkboxWidth }}
                   className={cn(
-                    compact
-                      ? "w-10 px-2.5 sm:px-3 py-2.5 sm:py-3 text-center"
-                      : "w-9 sm:w-12 px-2 sm:px-5 py-3 sm:py-3.5 text-center"
+                    checkboxCellClass,
+                    compact ? "py-1.5 sm:py-2" : "py-2 sm:py-2.5"
                   )}
                 >
-                  <input
-                    type="checkbox"
-                    checked={isAllSelected}
-                    ref={(el) => {
-                      if (el) el.indeterminate = isPartiallySelected;
-                    }}
-                    onChange={handleToggleSelectAll}
-                    disabled={selectableItems.length === 0}
-                    className="h-3.5 w-3.5 rounded border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-neutral-100 accent-neutral-900 dark:accent-neutral-100 cursor-pointer disabled:opacity-40"
-                    title="Pilih semua data"
-                  />
+                  <label className="inline-flex items-center justify-center w-full min-h-[30px] sm:min-h-[24px] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={isAllSelected}
+                      ref={(el) => {
+                        if (el) el.indeterminate = isPartiallySelected;
+                      }}
+                      onChange={handleToggleSelectAll}
+                      disabled={selectableItems.length === 0}
+                      aria-label="Pilih semua data"
+                      className="h-4 w-4 sm:h-3.5 sm:w-3.5 rounded border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-neutral-100 accent-neutral-900 dark:accent-neutral-100 cursor-pointer disabled:opacity-40"
+                      title="Pilih semua data"
+                    />
+                  </label>
                 </th>
               )}
 
@@ -375,8 +381,8 @@ export function NeonTable<T>({
                   style={{ width: col.width }}
                   className={cn(
                     compact
-                      ? "px-2.5 sm:px-3 py-2 text-[11px] font-semibold uppercase tracking-wider text-neutral-500 dark:text-neutral-400"
-                      : "px-3 sm:px-4 py-2.5 text-[11px] font-semibold uppercase tracking-wider text-neutral-500 dark:text-neutral-400",
+                      ? "px-2 sm:px-3 py-2 text-[11px] font-semibold uppercase tracking-wider text-neutral-500 dark:text-neutral-400"
+                      : "px-2.5 sm:px-4 py-2.5 text-[11px] font-semibold uppercase tracking-wider text-neutral-500 dark:text-neutral-400",
                     col.align === "center"
                       ? "text-center"
                       : col.align === "right"
@@ -399,11 +405,10 @@ export function NeonTable<T>({
                 <tr key={rIdx} className="animate-pulse">
                   {selectable && (
                     <td
-                      style={{ width: compact ? "36px" : "40px" }}
+                      style={{ width: checkboxWidth }}
                       className={cn(
-                        compact
-                          ? "w-9 px-2 sm:px-2.5 py-2 text-center"
-                          : "w-9 sm:w-11 px-2.5 sm:px-3 py-2.5 sm:py-3 text-center",
+                        checkboxCellClass,
+                        compact ? "py-2" : "py-2.5 sm:py-3",
                         rowVerticalAlign === "top" ? "align-top pt-3 sm:pt-3.5" : "align-middle"
                       )}
                     >
@@ -416,8 +421,8 @@ export function NeonTable<T>({
                       style={{ width: col.width }}
                       className={cn(
                         compact
-                          ? "px-2.5 sm:px-3 py-2 text-xs"
-                          : "px-3 sm:px-4 py-2.5 sm:py-3 text-xs",
+                          ? "px-2 sm:px-3 py-2 text-xs"
+                          : "px-2.5 sm:px-4 py-2.5 sm:py-3 text-xs",
                         col.verticalAlign === "top" || rowVerticalAlign === "top"
                           ? "align-top pt-2.5 sm:pt-3"
                           : "align-middle",
@@ -509,24 +514,26 @@ export function NeonTable<T>({
                         {/* Selection Checkbox */}
                         {selectable && (
                           <td
-                            style={{ width: compact ? "36px" : "40px" }}
+                            style={{ width: checkboxWidth }}
                             className={cn(
-                              compact
-                                ? "w-9 px-2 sm:px-2.5 py-2 text-center relative"
-                                : "w-9 sm:w-11 px-2.5 sm:px-3 py-2.5 sm:py-3 text-center relative",
+                              checkboxCellClass,
+                              compact ? "py-1.5 relative" : "py-2 sm:py-2.5 relative",
                               rowVerticalAlign === "top" ? "align-top pt-3 sm:pt-3.5" : "align-middle",
                               isActive ? "border-l-[3px] border-l-emerald-500" : ""
                             )}
                             onClick={(e) => e.stopPropagation()}
                           >
                             {isItemCanSelect ? (
-                              <input
-                                type="checkbox"
-                                checked={isSelected}
-                                onClick={(e) => handleToggleRowSelect(item, index, e)}
-                                onChange={() => {}}
-                                className="h-3.5 w-3.5 rounded border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-neutral-100 accent-neutral-900 dark:accent-neutral-100 cursor-pointer"
-                              />
+                              <label className="inline-flex items-center justify-center w-full min-h-[34px] sm:min-h-[26px] cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={isSelected}
+                                  onClick={(e) => handleToggleRowSelect(item, index, e)}
+                                  onChange={() => {}}
+                                  aria-label="Pilih baris data"
+                                  className="h-4 w-4 sm:h-3.5 sm:w-3.5 rounded border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-neutral-100 accent-neutral-900 dark:accent-neutral-100 cursor-pointer"
+                                />
+                              </label>
                             ) : (
                               <div className="w-3.5 h-3.5 mx-auto" />
                             )}
@@ -540,8 +547,8 @@ export function NeonTable<T>({
                             style={{ width: col.width }}
                             className={cn(
                               compact
-                                ? "px-2.5 sm:px-3 py-2 text-xs text-neutral-700 dark:text-neutral-300"
-                                : "px-3 sm:px-4 py-2.5 sm:py-3 text-xs text-neutral-700 dark:text-neutral-300",
+                                ? "px-2 sm:px-3 py-2 text-xs text-neutral-700 dark:text-neutral-300"
+                                : "px-2.5 sm:px-4 py-2.5 sm:py-3 text-xs text-neutral-700 dark:text-neutral-300",
                               col.verticalAlign === "top" || rowVerticalAlign === "top"
                                 ? "align-top pt-2.5 sm:pt-3"
                                 : "align-middle",
@@ -584,11 +591,10 @@ export function NeonTable<T>({
                     >
                       {selectable && (
                         <td
-                          style={{ width: compact ? "36px" : "40px" }}
+                          style={{ width: checkboxWidth }}
                           className={cn(
-                            compact
-                              ? "w-9 px-2 sm:px-2.5 py-2 text-center relative"
-                              : "w-9 sm:w-11 px-2.5 sm:px-3 py-2.5 sm:py-3 text-center relative",
+                            checkboxCellClass,
+                            compact ? "py-2 relative" : "py-2.5 sm:py-3 relative",
                             rowVerticalAlign === "top" ? "align-top pt-3 sm:pt-3.5" : "align-middle"
                           )}
                         >
@@ -601,8 +607,8 @@ export function NeonTable<T>({
                           style={{ width: col.width }}
                           className={cn(
                             compact
-                              ? "px-2.5 sm:px-3 py-2 text-xs"
-                              : "px-3 sm:px-4 py-2.5 sm:py-3 text-xs",
+                              ? "px-2 sm:px-3 py-2 text-xs"
+                              : "px-2.5 sm:px-4 py-2.5 sm:py-3 text-xs",
                             col.verticalAlign === "top" || rowVerticalAlign === "top"
                               ? "align-top pt-2.5 sm:pt-3"
                               : "align-middle",
