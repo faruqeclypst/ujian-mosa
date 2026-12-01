@@ -442,11 +442,13 @@ const StudentDashboardPage = () => {
   ], [totalActive, totalFinished]);
 
   if (selectedRoom) {
+    const existingAttempt = userAttempts[selectedRoom.id];
     return (
       <ExamConfirmationPage
         room={selectedRoom}
         student={student}
         universalToken={universalToken}
+        hasActiveAttempt={Boolean(existingAttempt && existingAttempt.status === "ongoing")}
         onBack={handleCloseTokenDialog}
       />
     );

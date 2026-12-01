@@ -587,7 +587,7 @@ export const AISmartImportDialog: React.FC<AISmartImportDialogProps> = ({
               <Button
                 onClick={handleSaveAIImport}
                 disabled={isParsing}
-                className="flex-[2] h-14 bg-indigo-600 hover:bg-indigo-700 text-white rounded-2xl font-black uppercase text-xs tracking-widest shadow-sm shadow-indigo-200/50 dark:shadow-none transition-all active:scale-95"
+                className="flex-[2] h-14 bg-emerald-600 hover:bg-emerald-700 text-white rounded-2xl font-black uppercase text-xs tracking-widest shadow-sm shadow-emerald-200/50 dark:shadow-none transition-all active:scale-95"
               >
                 {isParsing ? (
                   importProgress > 0 ? `Menyimpan ${importProgress}%` : "Sedang Menyimpan..."

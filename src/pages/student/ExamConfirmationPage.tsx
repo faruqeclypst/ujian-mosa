@@ -7,11 +7,13 @@ import {
   AlertCircle
 } from "lucide-react";
 import { useTenant } from "../../context/TenantContext";
+import ExamWarmupFlow from "./ExamWarmupFlow";
 
 interface ExamConfirmationPageProps {
   room: any;
   student: any;
   universalToken?: string;
+  hasActiveAttempt?: boolean;
   onBack: () => void;
 }
 
@@ -19,6 +21,7 @@ export const ExamConfirmationPage: React.FC<ExamConfirmationPageProps> = ({
   room,
   student,
   universalToken,
+  hasActiveAttempt = false,
   onBack,
 }) => {
   const navigate = useNavigate();
@@ -27,6 +30,7 @@ export const ExamConfirmationPage: React.FC<ExamConfirmationPageProps> = ({
   const [tokenInput, setTokenInput] = useState("");
   const [tokenError, setTokenError] = useState("");
   const [isValidating, setIsValidating] = useState(false);
+  const [tokenVerified, setTokenVerified] = useState(false);
 
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -49,6 +53,24 @@ export const ExamConfirmationPage: React.FC<ExamConfirmationPageProps> = ({
     if (tokenError) setTokenError("");
   };
 
+  const enterExamRoom = () => {
+    sessionStorage.setItem("activeCBTRoomId", room.id);
+    if (student?.nisn) {
+      sessionStorage.setItem(`confirmed_${student.nisn}_${room.id}`, "true");
+    }
+    document.documentElement.requestFullscreen?.().catch(() => {});
+    navigate("/cbt");
+  };
+
+  const handleTokenSuccess = () => {
+    if (hasActiveAttempt) {
+      enterExamRoom();
+      return;
+    }
+    setIsValidating(false);
+    setTokenVerified(true);
+  };
+
   const handleValidateAndStart = async () => {
     const input = tokenInput.trim().toUpperCase().replace(/\s/g, "");
     if (!input || !room || !student || !pb || isValidating) return;
@@ -60,18 +82,14 @@ export const ExamConfirmationPage: React.FC<ExamConfirmationPageProps> = ({
       // 1. FAST-PATH: Cek token ruangan di memori (0ms delay)
       const localRoomToken = (room.token || "").toString().trim().toUpperCase().replace(/\s/g, "");
       if (localRoomToken && input === localRoomToken) {
-        sessionStorage.setItem("activeCBTRoomId", room.id);
-        document.documentElement.requestFullscreen?.().catch(() => {});
-        navigate("/cbt");
+        handleTokenSuccess();
         return;
       }
 
       // 2. FAST-PATH: Cek universal master token di memori (0ms delay)
       const localUniversal = (universalToken || "").toString().trim().toUpperCase().replace(/\s/g, "");
       if (localUniversal && input === localUniversal) {
-        sessionStorage.setItem("activeCBTRoomId", room.id);
-        document.documentElement.requestFullscreen?.().catch(() => {});
-        navigate("/cbt");
+        handleTokenSuccess();
         return;
       }
 
@@ -107,9 +125,7 @@ export const ExamConfirmationPage: React.FC<ExamConfirmationPageProps> = ({
         throw new Error("Token ujian tidak cocok. Silakan periksa kembali.");
       }
 
-      sessionStorage.setItem("activeCBTRoomId", room.id);
-      document.documentElement.requestFullscreen?.().catch(() => {});
-      navigate("/cbt");
+      handleTokenSuccess();
     } catch (err: any) {
       setTokenError(err.message || "Token tidak cocok. Periksa kembali.");
       setIsValidating(false);
@@ -126,6 +142,17 @@ export const ExamConfirmationPage: React.FC<ExamConfirmationPageProps> = ({
       handleValidateAndStart();
     }
   };
+
+  if (tokenVerified) {
+    return (
+      <ExamWarmupFlow
+        room={room}
+        student={student}
+        onCancel={onBack}
+        onConfirmStart={enterExamRoom}
+      />
+    );
+  }
 
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col justify-center px-4 py-4 sm:py-6">
@@ -204,7 +231,7 @@ export const ExamConfirmationPage: React.FC<ExamConfirmationPageProps> = ({
                 </>
               ) : (
                 <>
-                  <span>Mulai Ujian</span>
+                  <span>{hasActiveAttempt ? "Lanjutkan Ujian" : "OK, Lanjut Simulasi"}</span>
                   <ArrowRight className="w-4 h-4" />
                 </>
               )}

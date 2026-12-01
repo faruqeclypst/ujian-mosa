@@ -2067,7 +2067,7 @@ const QuestionFormPage = () => {
               size="sm"
               onClick={(e) => handleSubmit(e, false)}
               disabled={isSavingQuestion}
-              className="w-full sm:w-auto h-9 sm:h-8 px-4 rounded-lg text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 active:scale-95 disabled:opacity-60 disabled:cursor-not-allowed shadow-2xs shadow-indigo-500/20 cursor-pointer"
+              className="w-full sm:w-auto h-9 sm:h-8 px-4 rounded-lg text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 active:scale-95 disabled:opacity-60 disabled:cursor-not-allowed shadow-2xs shadow-emerald-500/20 cursor-pointer"
               title="Simpan butir soal"
             >
               {isSavingQuestion ? (
@@ -2466,9 +2466,10 @@ const QuestionFormPage = () => {
                   {dialogMode === "create" && (
                     <Button
                       type="button"
+                      variant="outline"
                       onClick={(e) => handleSubmit(e, true)}
                       disabled={isSavingQuestion}
-                      className="flex-1 sm:flex-initial bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl h-10 px-4 shadow-sm shadow-emerald-500/20 active:scale-95 transition-all cursor-pointer"
+                      className="flex-1 sm:flex-initial bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:hover:bg-emerald-900/50 dark:text-emerald-300 dark:border-emerald-800 font-bold rounded-xl h-10 px-4 active:scale-95 transition-all cursor-pointer"
                     >
                       {isSavingQuestion ? (
                         <><Loader2 className="mr-2 h-4 w-4 animate-spin" /> Menyimpan...</>
@@ -2480,7 +2481,7 @@ const QuestionFormPage = () => {
                   <Button
                     type="submit"
                     disabled={isSavingQuestion}
-                    className="flex-1 sm:flex-initial bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-xl h-10 px-5 shadow-sm shadow-indigo-500/20 active:scale-95 transition-all cursor-pointer"
+                    className="flex-1 sm:flex-initial bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl h-10 px-5 shadow-sm shadow-emerald-500/20 active:scale-95 transition-all cursor-pointer"
                   >
                     {isSavingQuestion ? (
                       <><Loader2 className="mr-2 h-4 w-4 animate-spin" /> Menyimpan...</>
