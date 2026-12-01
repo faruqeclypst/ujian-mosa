@@ -1,5 +1,13 @@
 import { isEqual } from "../../lib/deepEqual";
 import { safeSetItem } from "../../lib/syncManager";
+import ExamWarmupFlow from "./ExamWarmupFlow";
+import {
+  loadWarmupState,
+  saveWarmupState,
+  clearWarmupState,
+  getActiveRoomFallbackKey,
+  type CBTWarmupState,
+} from "../../lib/cbtWarmup";
 import React, { useEffect, useState, useCallback, useRef } from "react";
 import { Capacitor, registerPlugin } from "@capacitor/core";
 import { useParams, useNavigate } from "react-router-dom";
@@ -393,20 +401,41 @@ const CBTPage = () => {
   }, []);
 
 
+  const [warmupState, setWarmupState] = useState<CBTWarmupState | null>(null);
+
   useEffect(() => {
     if (paramRoomId) {
       sessionStorage.setItem("activeCBTRoomId", paramRoomId);
+      if (student?.id) {
+        try {
+          localStorage.setItem(getActiveRoomFallbackKey(student.id), paramRoomId);
+        } catch {
+          // Ignore storage quota issues
+        }
+      }
+      setWarmupState(loadWarmupState(student?.id, paramRoomId));
       setRoomId(paramRoomId);
       navigate("/cbt", { replace: true });
     } else {
-      const saved = sessionStorage.getItem("activeCBTRoomId");
+      const saved =
+        sessionStorage.getItem("activeCBTRoomId") ||
+        (student?.id ? localStorage.getItem(getActiveRoomFallbackKey(student.id)) : null);
       if (saved) {
+        sessionStorage.setItem("activeCBTRoomId", saved);
+        setWarmupState(loadWarmupState(student?.id, saved));
         setRoomId(saved);
       } else {
         navigate("/", { replace: true });
       }
     }
-  }, [paramRoomId, navigate]);
+  }, [paramRoomId, student?.id, navigate]);
+
+  useEffect(() => {
+    if (!student?.id || !roomId) return;
+    setWarmupState(loadWarmupState(student.id, roomId));
+  }, [student?.id, roomId]);
+
+  const isInWarmup = Boolean(warmupState && warmupState.stage !== "done");
 
   const [loading, setLoading] = useState(true);
   const [questions, setQuestions] = useState<Question[]>([]);
@@ -960,6 +989,12 @@ const CBTPage = () => {
 
   const loadExamData = useCallback(async () => {
     if (!student || !roomId || !pb) return;
+    const pendingWarmup = loadWarmupState(student.id, roomId);
+    if (pendingWarmup && pendingWarmup.stage !== "done") {
+      setWarmupState(pendingWarmup);
+      setLoading(false);
+      return;
+    }
     try {
       setLoading(true);
       const rData = await pb.collection("exam_rooms").getOne(roomId, { expand: "examId,examId.subjectId,examId.teacherId" });
@@ -1510,14 +1545,19 @@ const CBTPage = () => {
       const attStatus = att?.status || (att as any)?.status;
       const hasPersistedLeave = !!(att?.id && localStorage.getItem(getCheatLeftStorageKey(att.id)));
       const sConfirmed = sessionStorage.getItem(`confirmed_${pr}`);
-      if (sConfirmed === "true" || (attStatus === "ongoing" && hasPersistedLeave)) {
+      const doneWarmup = loadWarmupState(student.id, roomId)?.stage === "done";
+      if (sConfirmed === "true" || doneWarmup || (attStatus === "ongoing" && hasPersistedLeave)) {
         sessionStorage.setItem(`confirmed_${pr}`, "true");
         setIsConfirmed(true);
       }
     } catch (e) { console.error(e); } finally { setLoading(false); }
   }, [student?.id, student?.nisn, roomId, navigate, refreshTrigger]);
 
-  useEffect(() => { loadExamData(); }, [loadExamData]);
+  useEffect(() => {
+    if (!isInWarmup) {
+      loadExamData();
+    }
+  }, [isInWarmup, loadExamData]);
 
   // Preload SEMUA gambar ujian (gambar utama soal, gambar pilihan, hotspot,
   // dan gambar inline di dalam teks soal/pilihan) segera setelah soal dimuat.
@@ -1733,6 +1773,7 @@ const CBTPage = () => {
               localStorage.removeItem(`offline_answers_${student.id}_${roomId}`);
               localStorage.removeItem(`local_attempt_${student.id}_${roomId}`);
               localStorage.removeItem(`pending_sync_${student.id}_${roomId}`);
+              clearWarmupState(student.id, roomId);
             }
             setIsSubmitModalOpen(false);
             setIsResetModalOpen(true);
@@ -2097,6 +2138,7 @@ const CBTPage = () => {
       sessionStorage.removeItem(`order_${pr}`);
       sessionStorage.removeItem(`currentIndex_${pr}`);
       sessionStorage.removeItem("activeCBTRoomId");
+      clearWarmupState(student.id, roomId);
       if (student && roomId) {
         localStorage.removeItem(`pending_sync_${student.id}_${roomId}`);
       }
@@ -2323,6 +2365,7 @@ const CBTPage = () => {
       sessionStorage.removeItem(`order_${pr}`);
       sessionStorage.removeItem(`currentIndex_${pr}`);
       sessionStorage.removeItem("activeCBTRoomId");
+      clearWarmupState(student.id, roomId);
       if (document.fullscreenElement) {
         document.exitFullscreen().catch(() => {});
       }
@@ -2364,6 +2407,55 @@ const CBTPage = () => {
   }, []);
 
   useEffect(() => { if (isExamOver && !loading && (attempt?.status === "ongoing" || attempt?.status === "LOCKED")) handleSubmitExam(true); }, [isExamOver, loading, attempt?.status, handleSubmitExam]);
+
+  if (isInWarmup && warmupState) {
+    return (
+      <ExamWarmupFlow
+        roomMeta={
+          warmupState.roomMeta || {
+            id: roomId || "",
+            room_name: roomData?.room_name,
+            subject: roomData?.subject,
+            teacherName: roomData?.teacherName,
+            duration: roomData?.duration,
+            cheat_limit: roomData?.cheat_limit,
+          }
+        }
+        student={student}
+        initialState={warmupState}
+        studentLabel={terminology.student.toUpperCase()}
+        idLabel={terminology.id}
+        onCancel={() => {
+          isExplicitTerminalExitRef.current = true;
+          clearWarmupState(student?.id, roomId || undefined);
+          sessionStorage.removeItem("activeCBTRoomId");
+          if (document.fullscreenElement) {
+            document.exitFullscreen().catch(() => {});
+          }
+          navigate("/exam", { replace: true });
+        }}
+        onLogout={() => {
+          isExplicitTerminalExitRef.current = true;
+          clearWarmupState(student?.id, roomId || undefined);
+          logoutStudent();
+        }}
+        onConfirmStart={() => {
+          if (student?.id && roomId) {
+            const latest = loadWarmupState(student.id, roomId) || warmupState;
+            const doneState: CBTWarmupState = { ...latest, stage: "done" };
+            saveWarmupState(student.id, roomId, doneState);
+            setWarmupState(doneState);
+            if (student?.nisn) {
+              sessionStorage.setItem(`confirmed_${student.nisn}_${roomId}`, "true");
+            }
+            document.documentElement.requestFullscreen?.().catch(() => {});
+            setLoading(true);
+            setIsConfirmed(true);
+          }
+        }}
+      />
+    );
+  }
 
   if (loading) {
     return (
@@ -2812,6 +2904,7 @@ const CBTPage = () => {
               <Button onClick={() => {
                 isExplicitTerminalExitRef.current = true;
                 clearCheatTracking(attempt?.id);
+                clearWarmupState(student?.id, roomId || undefined);
                 sessionStorage.removeItem("activeCBTRoomId");
                 if (student && roomId) {
                   const pr = `${student.nisn}_${roomId}`;
@@ -2840,6 +2933,7 @@ const CBTPage = () => {
                 <Button onClick={() => {
                   isExplicitTerminalExitRef.current = true;
                   clearCheatTracking(attempt?.id);
+                  clearWarmupState(student?.id, roomId || undefined);
                   sessionStorage.removeItem("activeCBTRoomId");
                   if (student && roomId) {
                     const pr = `${student.nisn}_${roomId}`;

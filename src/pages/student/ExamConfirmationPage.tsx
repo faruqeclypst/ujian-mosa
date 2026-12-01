@@ -7,7 +7,13 @@ import {
   AlertCircle
 } from "lucide-react";
 import { useTenant } from "../../context/TenantContext";
-import ExamWarmupFlow from "./ExamWarmupFlow";
+import {
+  createInitialWarmupState,
+  extractWarmupRoomMeta,
+  getActiveRoomFallbackKey,
+  loadWarmupState,
+  saveWarmupState,
+} from "../../lib/cbtWarmup";
 
 interface ExamConfirmationPageProps {
   room: any;
@@ -30,7 +36,6 @@ export const ExamConfirmationPage: React.FC<ExamConfirmationPageProps> = ({
   const [tokenInput, setTokenInput] = useState("");
   const [tokenError, setTokenError] = useState("");
   const [isValidating, setIsValidating] = useState(false);
-  const [tokenVerified, setTokenVerified] = useState(false);
 
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -53,22 +58,34 @@ export const ExamConfirmationPage: React.FC<ExamConfirmationPageProps> = ({
     if (tokenError) setTokenError("");
   };
 
-  const enterExamRoom = () => {
+  const handleTokenSuccess = () => {
     sessionStorage.setItem("activeCBTRoomId", room.id);
-    if (student?.nisn) {
-      sessionStorage.setItem(`confirmed_${student.nisn}_${room.id}`, "true");
+    if (student?.id) {
+      try {
+        localStorage.setItem(getActiveRoomFallbackKey(student.id), room.id);
+      } catch {
+        // Ignore quota error
+      }
+      if (hasActiveAttempt) {
+        const doneState = createInitialWarmupState(room, "done");
+        saveWarmupState(student.id, room.id, doneState);
+        if (student?.nisn) {
+          sessionStorage.setItem(`confirmed_${student.nisn}_${room.id}`, "true");
+        }
+      } else {
+        const existing = loadWarmupState(student.id, room.id);
+        if (existing && existing.stage !== "done") {
+          saveWarmupState(student.id, room.id, {
+            ...existing,
+            roomMeta: extractWarmupRoomMeta(room),
+          });
+        } else {
+          saveWarmupState(student.id, room.id, createInitialWarmupState(room, "simulation"));
+        }
+      }
     }
     document.documentElement.requestFullscreen?.().catch(() => {});
     navigate("/cbt");
-  };
-
-  const handleTokenSuccess = () => {
-    if (hasActiveAttempt) {
-      enterExamRoom();
-      return;
-    }
-    setIsValidating(false);
-    setTokenVerified(true);
   };
 
   const handleValidateAndStart = async () => {
@@ -142,17 +159,6 @@ export const ExamConfirmationPage: React.FC<ExamConfirmationPageProps> = ({
       handleValidateAndStart();
     }
   };
-
-  if (tokenVerified) {
-    return (
-      <ExamWarmupFlow
-        room={room}
-        student={student}
-        onCancel={onBack}
-        onConfirmStart={enterExamRoom}
-      />
-    );
-  }
 
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col justify-center px-4 py-4 sm:py-6">

@@ -259,6 +259,9 @@ const StudentDashboardPage = () => {
               localStorage.removeItem(key);
               localStorage.removeItem(`offline_answers_${student.id}_${rId}`);
               localStorage.removeItem(`pending_sync_${student.id}_${rId}`);
+              localStorage.removeItem(`cbt_warmup_${student.id}_${rId}`);
+            } else if (myStatus[rId]?.status === "finished" || myStatus[rId]?.status === "submitted") {
+              localStorage.removeItem(`cbt_warmup_${student.id}_${rId}`);
             }
           }
         }
