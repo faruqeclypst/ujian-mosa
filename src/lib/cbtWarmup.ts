@@ -107,3 +107,62 @@ export function clearWarmupState(studentId?: string, roomId?: string): void {
     // Ignore storage issues cleanly
   }
 }
+
+/**
+ * Mengunci scroll level-dokumen (html, body, #root) saat mode CBT / Simulasi aktif
+ * agar WKWebView iOS (termasuk Safe Exam Browser) tidak menggeser/memantul seluruh
+ * halaman naik-turun dan header/footer tetap diam pada posisinya.
+ */
+export function lockViewportDocumentScroll(): () => void {
+  if (typeof document === "undefined") return () => {};
+  const html = document.documentElement;
+  const body = document.body;
+  const root = document.getElementById("root");
+  const prev = {
+    htmlOverflow: html.style.overflow,
+    htmlHeight: html.style.height,
+    htmlOverscroll: html.style.overscrollBehavior,
+    bodyOverflow: body.style.overflow,
+    bodyPosition: body.style.position,
+    bodyInset: body.style.inset,
+    bodyWidth: body.style.width,
+    bodyHeight: body.style.height,
+    bodyOverscroll: body.style.overscrollBehavior,
+    rootHeight: root?.style.height ?? "",
+    rootOverflow: root?.style.overflow ?? "",
+  };
+
+  html.style.overflow = "hidden";
+  html.style.height = "100%";
+  html.style.overscrollBehavior = "none";
+
+  body.style.overflow = "hidden";
+  body.style.position = "fixed";
+  body.style.inset = "0";
+  body.style.width = "100%";
+  body.style.height = "100%";
+  body.style.overscrollBehavior = "none";
+
+  if (root) {
+    root.style.height = "100%";
+    root.style.overflow = "hidden";
+  }
+
+  window.scrollTo(0, 0);
+
+  return () => {
+    html.style.overflow = prev.htmlOverflow;
+    html.style.height = prev.htmlHeight;
+    html.style.overscrollBehavior = prev.htmlOverscroll;
+    body.style.overflow = prev.bodyOverflow;
+    body.style.position = prev.bodyPosition;
+    body.style.inset = prev.bodyInset;
+    body.style.width = prev.bodyWidth;
+    body.style.height = prev.bodyHeight;
+    body.style.overscrollBehavior = prev.bodyOverscroll;
+    if (root) {
+      root.style.height = prev.rootHeight;
+      root.style.overflow = prev.rootOverflow;
+    }
+  };
+}

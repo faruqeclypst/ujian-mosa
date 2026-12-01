@@ -237,7 +237,7 @@ export const ExamWarmupFlow: React.FC<ExamWarmupFlowProps> = ({
 
   // Shared CBT Header (visually identical to CBTPage.tsx header, clearly tagged SIMULASI / KONFIRMASI)
   const cbtHeader = (
-    <header className="sticky top-0 shrink-0 z-50 bg-white/90 dark:bg-slate-900/90 backdrop-blur-3xl border-b border-slate-100 dark:border-slate-800 min-h-[2.85rem] sm:min-h-[4.5rem] h-auto px-2.5 sm:px-8 py-1 sm:py-0 flex items-center justify-between shadow-sm">
+    <header className="shrink-0 w-full z-50 bg-white/90 dark:bg-slate-900/90 backdrop-blur-3xl border-b border-slate-100 dark:border-slate-800 min-h-[2.85rem] sm:min-h-[4.5rem] h-auto px-2.5 pt-[max(0.25rem,env(safe-area-inset-top,0px))] pb-1 sm:px-8 sm:py-0 flex items-center justify-between shadow-sm">
       <div className="flex items-center gap-1.5 sm:gap-4">
         <div
           className="flex items-center gap-1.5 sm:gap-2.5 bg-amber-50 dark:bg-amber-950/40 px-2 sm:px-3.5 py-1 sm:py-2 rounded-xl sm:rounded-2xl border border-amber-200 dark:border-amber-800/60 shadow-sm"
@@ -401,7 +401,7 @@ export const ExamWarmupFlow: React.FC<ExamWarmupFlowProps> = ({
     const canStartExam = confirmSecondsLeft === 0 && warmup.isAgreed && !isEnteringCBT;
 
     return (
-      <div className="fixed inset-0 bg-slate-50 dark:bg-slate-950 flex flex-col overflow-hidden select-none font-sans">
+      <div className="fixed inset-0 h-full w-full bg-slate-50 dark:bg-slate-950 flex flex-col overflow-hidden select-none font-sans">
         {cbtHeader}
         <div
           className="flex-1 min-h-0 overflow-y-auto px-3 sm:px-6 py-5 sm:py-8 pb-[max(1.5rem,env(safe-area-inset-bottom,0px))] flex flex-col items-center overscroll-y-contain"
@@ -577,16 +577,17 @@ export const ExamWarmupFlow: React.FC<ExamWarmupFlowProps> = ({
 
   // STAGE 1: TAMPILAN SIMULASI PERSIS CBT (QuestionRenderer + Aside Nav + Mobile Bottom Bar)
   return (
-    <div className="fixed inset-0 bg-slate-50 dark:bg-slate-950 flex flex-col overflow-hidden select-none font-sans">
+    <div className="fixed inset-0 h-full w-full bg-slate-50 dark:bg-slate-950 flex flex-col overflow-hidden select-none font-sans">
       {cbtHeader}
 
       <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
         {/* Left: Question Area (Identical to CBTPage.tsx) */}
         <div
-          className="flex-1 min-h-0 overflow-y-auto p-2 pb-24 sm:p-6 sm:pb-24 lg:pb-6 space-y-2.5 sm:space-y-4 text-slate-800 overscroll-y-contain"
+          className="flex-1 min-h-0 overflow-y-auto p-2 pb-6 sm:p-6 space-y-2.5 sm:space-y-4 text-slate-800 overscroll-y-contain"
           style={{
             fontSize: `${fontSize === 1 ? "inherit" : `${fontSize * 100}%`}`,
             WebkitOverflowScrolling: "touch",
+            touchAction: "pan-y",
           }}
         >
           {/* Compact Simulation Notice Strip */}
@@ -717,8 +718,8 @@ export const ExamWarmupFlow: React.FC<ExamWarmupFlowProps> = ({
         </aside>
       </div>
 
-      {/* Mobile Bottom Navigation Bar (Fixed/Pinned for iOS Safe Exam Browser & mobile WKWebView) */}
-      <div className="fixed bottom-0 inset-x-0 shrink-0 bg-white/95 dark:bg-slate-900/95 backdrop-blur-2xl border-t border-slate-100 dark:border-slate-800 px-3 py-2 sm:p-6 lg:hidden flex justify-between items-center z-40 pb-[max(0.5rem,env(safe-area-inset-bottom,0px))]">
+      {/* Mobile Bottom Navigation Bar (Docked flex footer outside scroller so WKWebView/SEB never scrolls or bounces it) */}
+      <div className="shrink-0 bg-white/95 dark:bg-slate-900/95 backdrop-blur-2xl border-t border-slate-100 dark:border-slate-800 px-3 py-2 sm:p-6 lg:hidden flex justify-between items-center z-40 pb-[max(0.5rem,env(safe-area-inset-bottom,0px))]">
         <button
           type="button"
           disabled={currentIndex === 0}
