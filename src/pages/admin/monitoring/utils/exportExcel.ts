@@ -225,7 +225,7 @@ export function exportRecapExcel({ monitorRoom, students, attempts, monitorQuest
   const filteredStudents = students
     .map(s => ({
       ...s,
-      className: examClasses.find(c => c.id === s.classId)?.name || "Tanpa Kelas"
+      className: examClasses.find(c => c.id === s.classId)?.name || s.className || "Tanpa Kelas"
     }))
     .filter(s => {
       if (monitorRoom?.allClasses) {
@@ -541,7 +541,7 @@ export function exportEssayExcel({ monitorRoom, students, attempts, monitorQuest
   const filteredStudents = students
     .map(s => ({
       ...s,
-      className: examClasses.find(c => c.id === s.classId)?.name || "Tanpa Kelas"
+      className: examClasses.find(c => c.id === s.classId)?.name || s.className || "Tanpa Kelas"
     }))
     .filter(s => {
       if (monitorRoom?.allClasses) {

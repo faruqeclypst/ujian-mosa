@@ -786,6 +786,91 @@ const MonitoringPage = () => {
     } catch (e) { showAlert("Gagal", "Error reset.", "danger"); }
   };
 
+  const computeForceSubmitScoreFields = (att: any) => {
+    if (monitorQuestions.length === 0) return {};
+    const sisAnswers = att?.answers || {};
+    let rawOverrides: Record<string, any> = {};
+    try {
+      rawOverrides = typeof att?.overrides === "string" ? JSON.parse(att.overrides) : (att?.overrides || {});
+    } catch {
+      rawOverrides = {};
+    }
+    const overrides = { ...((sisAnswers as any)?.__overrides__ || {}), ...rawOverrides };
+    const targetQuestions = getTargetQuestions(monitorQuestions, sisAnswers, monitorRoom?.max_questions);
+
+    let objCorrect = 0, objTotal = 0, essCorrect = 0, essTotal = 0;
+    targetQuestions.forEach((q: any) => {
+      const type = q.type || "pilihan_ganda";
+      const isEssay = type === "uraian";
+      const itemScore = computeQuestionScore(q, sisAnswers[q.id], overrides);
+      if (isEssay) {
+        essTotal++;
+        essCorrect += itemScore;
+      } else {
+        objTotal++;
+        objCorrect += itemScore;
+      }
+    });
+    objCorrect = Math.min(objCorrect, objTotal);
+    const savedObjCorrect = Number.isInteger(objCorrect) ? objCorrect : (Math.round(objCorrect * 10) / 10);
+    const objScore = objTotal > 0 ? Math.round((objCorrect / objTotal) * 100) : 0;
+    const essScore = essTotal > 0 ? Math.round((essCorrect / essTotal) * 100) : 0;
+    const essGraded = Object.keys(overrides).filter(k => {
+      const q = targetQuestions.find((x: any) => x.id === k);
+      return q && q.type === "uraian";
+    }).length;
+    // Selaras dengan submit CBT & pb-native: sebelum uraian dinilai guru,
+    // score menyimpan nilai objektif penuh (100%); jika sudah ada uraian dinilai, pakai bobot 60/40.
+    const finalScore = (essTotal > 0 && essGraded > 0)
+      ? Math.round(objScore * 0.6 + essScore * 0.4)
+      : objScore;
+
+    return {
+      score: finalScore,
+      correct: Math.floor(objCorrect + essCorrect),
+      total: objTotal + essTotal,
+      objectiveCorrect: savedObjCorrect,
+      objectiveTotal: objTotal,
+      objectiveScore: objScore,
+    };
+  };
+
+  const forceSubmitAttempt = async (att: any, nowIso: string, hasFullAnswersParam?: boolean) => {
+    if (!pb) return null;
+    const hasFullAnswers = hasFullAnswersParam ?? (att?.answers !== undefined && !largeRoomRef.current);
+    const payload: Record<string, any> = {
+      status: "finished",
+      submitTime: nowIso,
+      forceFinished: true,
+      forceFinishedAt: nowIso,
+      ...(hasFullAnswers ? computeForceSubmitScoreFields(att) : {}),
+    };
+
+    let updatedRec: any = await pb.collection('attempts').update(att.id, payload);
+
+    // Fallback khusus server tanpa pb-native (mis. server offline):
+    // bila server belum mengisi total/objectiveTotal saat room besar (tanpa answers di memori),
+    // ambil record penuh lalu hitung & simpan skor agar kolom nilai tidak menjadi 0.
+    const serverCalculated = (updatedRec?.objectiveTotal ?? 0) > 0 || (updatedRec?.total ?? 0) > 0;
+    if (!hasFullAnswers && !serverCalculated && monitorQuestions.length > 0) {
+      try {
+        const fullAtt = await pb.collection('attempts').getOne(att.id);
+        const scoreFields = computeForceSubmitScoreFields(fullAtt);
+        if (Object.keys(scoreFields).length > 0) {
+          updatedRec = await pb.collection('attempts').update(att.id, scoreFields);
+        }
+      } catch {
+        // Data answers tetap aman di server dan dihitung ulang di halaman Nilai
+      }
+    }
+
+    if (largeRoomRef.current && updatedRec && typeof updatedRec === "object") {
+      const { answers: _omitted, ...liteRec } = updatedRec;
+      return liteRec;
+    }
+    return updatedRec;
+  };
+
   const handleForceSubmitStudent = async (attId: string) => {
     setConfirmDialog({
       isOpen: true,
@@ -796,16 +881,22 @@ const MonitoringPage = () => {
       onConfirm: async () => {
         if (!pb) return;
         try {
-          const att = attempts.find(a => a.id === attId);
-          const score = getLiveScore(att?.answers || {}, att?.overrides || {});
-
-          await pb.collection('attempts').update(attId, {
-            status: "finished",
-            submitTime: new Date().toISOString(),
-            score: score,
-            forceFinished: true,
-            forceFinishedAt: new Date().toISOString()
-          });
+          const cachedAtt = attempts.find(a => a.id === attId);
+          // Untuk force submit 1 peserta, ambil record terbaru agar answers mutakhir tersedia
+          let hasFreshRecord = false;
+          const freshAtt = await pb.collection('attempts').getOne(attId)
+            .then(rec => { hasFreshRecord = true; return rec; })
+            .catch(() => cachedAtt || { id: attId });
+          const nowIso = new Date().toISOString();
+          const updatedRec = await forceSubmitAttempt(
+            freshAtt,
+            nowIso,
+            hasFreshRecord || (freshAtt?.answers !== undefined && !largeRoomRef.current)
+          );
+          if (updatedRec) {
+            setAttempts(prev => prev.map(a => a.id === attId ? { ...a, ...updatedRec } : a));
+          }
+          handleManualRefreshMonitor();
           showAlert("Berhasil", `${terminology.student} dipaksa selesai.`, "success");
         } catch (e) { showAlert("Gagal", "Gagal.", "danger"); }
       }
@@ -1208,13 +1299,60 @@ const MonitoringPage = () => {
   };
 
 
+  const [isExportingExcel, setIsExportingExcel] = useState(false);
+
+  const exportWithFullAttempts = async (runExport: (fullAttempts: any[]) => void) => {
+    if (!monitorRoom || isExportingExcel) return;
+    setIsExportingExcel(true);
+    try {
+      const activeRoomId = roomId || monitorRoom.id;
+      const missingAnswers = largeRoomRef.current || attempts.some(a => a.answers === undefined);
+      let exportAttempts = attempts;
+      if (missingAnswers && pb && activeRoomId) {
+        exportAttempts = await pb.collection('attempts').getFullList({
+          filter: `examRoomId = "${activeRoomId}"`,
+        });
+      }
+      runExport(exportAttempts);
+    } catch (e) {
+      console.error("Export Excel Error:", e);
+      showAlert("Gagal", "Gagal mengambil data jawaban lengkap untuk export Excel.", "danger");
+    } finally {
+      setIsExportingExcel(false);
+    }
+  };
+
   // 📥 Export Excel (extracted to utils/exportExcel.ts)
   const handleExportExcel = () => {
-    exportRecapExcel({ monitorRoom, students, attempts, monitorQuestions, terminology, examClasses, monitorClassFilter, getLiveScore, showAlert });
+    void exportWithFullAttempts((fullAttempts) => {
+      exportRecapExcel({
+        monitorRoom,
+        students: effectiveStudents,
+        attempts: fullAttempts,
+        monitorQuestions,
+        terminology,
+        examClasses,
+        monitorClassFilter,
+        getLiveScore,
+        showAlert,
+      });
+    });
   };
 
   const handleExportEssayExcel = () => {
-    exportEssayExcel({ monitorRoom, students, attempts, monitorQuestions, terminology, examClasses, monitorClassFilter, getLiveScore, showAlert });
+    void exportWithFullAttempts((fullAttempts) => {
+      exportEssayExcel({
+        monitorRoom,
+        students: effectiveStudents,
+        attempts: fullAttempts,
+        monitorQuestions,
+        terminology,
+        examClasses,
+        monitorClassFilter,
+        getLiveScore,
+        showAlert,
+      });
+    });
   };
 
   const handleForceSubmitAll = () => {
@@ -1227,20 +1365,67 @@ const MonitoringPage = () => {
       onConfirm: async () => {
         if (!pb) return;
         try {
-          const ongoing = attempts.filter(a => a.status === "ongoing" || a.status === "LOCKED");
-          const chunkSize = 10;
-          for (let i = 0; i < ongoing.length; i += chunkSize) {
-            const chunk = ongoing.slice(i, i + chunkSize);
-            await Promise.all(chunk.map(a => {
-              const score = getLiveScore(a.answers || {}, a.overrides || {});
-              return pb!.collection('attempts').update(a.id, {
-                status: "finished",
-                submitTime: new Date().toISOString(),
-                score: score
+          const cachedById = new Map(attempts.map(a => [a.id, a]));
+          let ongoing = attempts.filter(a => a.status === "ongoing" || a.status === "LOCKED");
+          const activeRoomId = roomId || monitorRoom?.id;
+          if (activeRoomId) {
+            try {
+              const liveOngoing = await pb.collection('attempts').getFullList({
+                filter: `examRoomId = "${activeRoomId}" && (status = "ongoing" || status = "LOCKED")`,
+                fields: ATTEMPT_LITE_FIELDS,
               });
-            }));
+              ongoing = liveOngoing.map(row => {
+                const cached = cachedById.get(row.id);
+                return cached?.answers !== undefined ? { ...row, answers: cached.answers } : row;
+              });
+            } catch {
+              // Fallback ke daftar attempts di state bila fetch segar gagal
+            }
           }
-          showAlert("Berhasil", "Seluruh pengerjaan telah diselesaikan.", "success");
+
+          if (ongoing.length === 0) {
+            showAlert("Info", "Tidak ada pengerjaan aktif atau terkunci di ruang ini.", "info");
+            return;
+          }
+
+          const nowIso = new Date().toISOString();
+          const updatedMap = new Map<string, any>();
+          let failedCount = 0;
+          const chunkSize = 10;
+          try {
+            for (let i = 0; i < ongoing.length; i += chunkSize) {
+              const chunk = ongoing.slice(i, i + chunkSize);
+              const results = await Promise.allSettled(chunk.map(a => forceSubmitAttempt(a, nowIso)));
+              results.forEach(res => {
+                if (res.status === "fulfilled" && res.value?.id) {
+                  updatedMap.set(res.value.id, res.value);
+                } else if (res.status === "rejected") {
+                  failedCount++;
+                }
+              });
+            }
+          } finally {
+            if (updatedMap.size > 0) {
+              setAttempts(prev => {
+                const next = prev.map(a => updatedMap.has(a.id) ? { ...a, ...updatedMap.get(a.id) } : a);
+                updatedMap.forEach((rec, recId) => {
+                  if (!prev.some(a => a.id === recId)) next.push(rec);
+                });
+                return next;
+              });
+            }
+            handleManualRefreshMonitor();
+          }
+
+          if (failedCount > 0) {
+            showAlert(
+              "Selesai Sebagian",
+              `${updatedMap.size} pengerjaan diselesaikan, ${failedCount} gagal (coba segarkan lalu ulangi).`,
+              "warning"
+            );
+          } else {
+            showAlert("Berhasil", `Seluruh pengerjaan (${updatedMap.size} peserta) telah diselesaikan.`, "success");
+          }
         } catch (e) { showAlert("Gagal", "Error.", "danger"); }
       }
     });
@@ -1457,18 +1642,20 @@ const MonitoringPage = () => {
                   </DropdownMenuLabel>
                   <DropdownMenuItem
                     onClick={handleExportExcel}
+                    disabled={isExportingExcel}
                     className="cursor-pointer gap-2 py-1.5 text-xs font-medium"
                   >
                     <Download className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
-                    <span>Rekap Nilai Excel (.xlsx)</span>
+                    <span>{isExportingExcel ? "Menyiapkan Rekap Excel..." : "Rekap Nilai Excel (.xlsx)"}</span>
                   </DropdownMenuItem>
                   {monitorQuestions.some((q: any) => q.type === "uraian") && (
                     <DropdownMenuItem
                       onClick={handleExportEssayExcel}
+                      disabled={isExportingExcel}
                       className="cursor-pointer gap-2 py-1.5 text-xs font-medium"
                     >
                       <BookOpen className="h-3.5 w-3.5 text-blue-600 shrink-0" />
-                      <span>Jawaban Esai Excel (.xlsx)</span>
+                      <span>{isExportingExcel ? "Menyiapkan Jawaban Esai..." : "Jawaban Esai Excel (.xlsx)"}</span>
                     </DropdownMenuItem>
                   )}
 

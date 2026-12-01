@@ -1259,6 +1259,42 @@ func ansString(ans map[string]any, key string) string {
 	return ""
 }
 
+// adminForceSubmitWithoutManualPayload mendeteksi aksi Force Submit oleh
+// admin/guru: status transisi dari ongoing/LOCKED -> finished tanpa payload
+// answers/overrides/penilaian esai manual dari klien. Dipakai agar ruangan
+// besar (>200 peserta, yang tidak memuat answers di list monitoring) tetap
+// mendapat skor objektif resmi dari answers tersimpan di SQLite.
+func adminForceSubmitWithoutManualPayload(e *core.RecordRequestEvent, stored *core.Record, isAdmin bool) bool {
+	if !isAdmin || stored == nil {
+		return false
+	}
+	if e.Record.GetString("status") != "finished" {
+		return false
+	}
+	storedStatus := stored.GetString("status")
+	if storedStatus == "finished" || storedStatus == "submitted" {
+		return false
+	}
+	if stored.GetInt("essayGraded") > 0 {
+		return false
+	}
+	var storedOverrides map[string]any
+	_ = stored.UnmarshalJSONField("overrides", &storedOverrides)
+	if len(storedOverrides) > 0 {
+		return false
+	}
+	info, err := e.RequestInfo()
+	if err != nil || info == nil || len(info.Body) == 0 {
+		return false
+	}
+	for _, k := range []string{"answers", "overrides", "essayScore", "essayCorrect", "essayGraded"} {
+		if _, has := info.Body[k]; has {
+			return false
+		}
+	}
+	return true
+}
+
 // recalcAttemptScoreNative menghitung ulang skor attempt dari answers
 // efektif (hasil merge) dan menaruhnya di e.Record sebelum save — persis
 // peran doRecalc JS versi update. Early-return pada kondisi yang sama
@@ -1704,13 +1740,15 @@ func main() {
 		// isAdmin dipakai gerbang lock/stale, idempotensi submit, dan recalc.
 		isAdmin := e.HasSuperuserAuth() || (e.Auth != nil && e.Auth.Collection().Name == "users")
 
+		var storedAns map[string]any
+		isAdminForceSubmit := false
 		stored, err := e.App.FindRecordById("attempts", e.Record.Id)
 		if err == nil && stored != nil {
-			var storedAns map[string]any
 			_ = stored.UnmarshalJSONField("answers", &storedAns)
 			if storedAns == nil {
 				storedAns = make(map[string]any)
 			}
+			isAdminForceSubmit = adminForceSubmitWithoutManualPayload(e, stored, isAdmin)
 
 			// 1. Delta merge
 			if isDelta {
@@ -1817,17 +1855,21 @@ func main() {
 			}
 		}
 
-		// 3. Hitung answeredCount secara cepat di Go
-		if incoming != nil {
-			e.Record.Set("answeredCount", countAnswered(incoming))
+		ansForScore := incoming
+		if ansForScore == nil && isAdminForceSubmit {
+			ansForScore = storedAns
 		}
 
-		// 4. Recalc skor native untuk submit siswa berstatus finished
-		// (pengganti doRecalc JS di security_fix.pb.js untuk jalur update;
-		// lihat recalcAttemptScoreNative). Guru/admin dikecualikan agar
-		// override manual tetap berlaku, sama seperti perilaku JS lama.
-		if incoming != nil && !isAdmin && e.Record.GetString("status") == "finished" {
-			recalcAttemptScoreNative(e, incoming)
+		// 3. Hitung answeredCount secara cepat di Go
+		if ansForScore != nil {
+			e.Record.Set("answeredCount", countAnswered(ansForScore))
+		}
+
+		// 4. Recalc skor native untuk submit siswa berstatus finished atau
+		// Force Submit admin tanpa payload penilaian manual.
+		// Penilaian/override manual guru tetap dikecualikan agar tidak tertimpa.
+		if ansForScore != nil && e.Record.GetString("status") == "finished" && (!isAdmin || isAdminForceSubmit) {
+			recalcAttemptScoreNative(e, ansForScore)
 		}
 
 		return e.Next()

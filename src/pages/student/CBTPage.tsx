@@ -5,6 +5,14 @@ import { Capacitor, registerPlugin } from "@capacitor/core";
 import { useParams, useNavigate } from "react-router-dom";
 import { App } from "@capacitor/app";
 
+const CHEAT_SINGLE_PENALTY_MS = 4800;
+const CHEAT_SHORT_PEEK_MIN_MS = 1200;
+const CHEAT_SHORT_PEEK_BUDGET_MS = 6000;
+const CHEAT_MAX_PERSISTED_AGE_MS = 12 * 60 * 60 * 1000;
+
+const getCheatLeftStorageKey = (attId: string) => `cbt_left_at_${attId}`;
+const getCheatShortPeekStorageKey = (attId: string) => `cbt_short_peeks_${attId}`;
+
 const CheatAlert = registerPlugin<any>("CheatAlert");
 import { MathText } from "../../components/ui/MathText";
 import { SmartImage } from "../../components/ui/smart-image";
@@ -435,7 +443,9 @@ const CBTPage = () => {
   const [isLargeRoom, setIsLargeRoom] = useState(false);
 
   const [penaltyCountdown, setPenaltyCountdown] = useState<number | null>(null);
+  const [shortPeekNotice, setShortPeekNotice] = useState<{ accumulatedMs: number } | null>(null);
   const penaltyCountdownIntervalRef = useRef<any>(null);
+  const shortPeekNoticeTimerRef = useRef<any>(null);
   const saveTimeoutRef = useRef<any>(null);
   const answerCountRef = useRef(0);
   const pendingAnswersRef = useRef<Record<string, any>>({});
@@ -456,6 +466,31 @@ const CBTPage = () => {
   const lastWriteTimeRef = useRef<number>(0);
   const answersRef = useRef<Record<string, any>>({});
   const isNavigatingOrReloadingRef = useRef<boolean>(false);
+  const isExplicitTerminalExitRef = useRef<boolean>(false);
+  const isConfirmedRef = useRef<boolean>(false);
+  const isLockedRef = useRef<boolean>(false);
+  const isExamOverRef = useRef<boolean>(false);
+  const isKickedRef = useRef<boolean>(false);
+
+  useEffect(() => { isConfirmedRef.current = isConfirmed; }, [isConfirmed]);
+  useEffect(() => { isLockedRef.current = isLocked; }, [isLocked]);
+  useEffect(() => { isExamOverRef.current = isExamOver; }, [isExamOver]);
+  useEffect(() => { isKickedRef.current = isKicked; }, [isKicked]);
+
+  const clearCheatTracking = useCallback((attId?: string | null) => {
+    lastLeftTimeRef.current = null;
+    setShortPeekNotice(null);
+    if (shortPeekNoticeTimerRef.current) {
+      clearTimeout(shortPeekNoticeTimerRef.current);
+      shortPeekNoticeTimerRef.current = null;
+    }
+    if (attId) {
+      try {
+        localStorage.removeItem(getCheatLeftStorageKey(attId));
+        localStorage.removeItem(getCheatShortPeekStorageKey(attId));
+      } catch {}
+    }
+  }, []);
 
   // Aktifkan kunci layar (Screen Pinning / Kiosk) saat ujian aktif & deteksi Game Mode
   useEffect(() => {
@@ -507,6 +542,8 @@ const CBTPage = () => {
   // Jika siswa terdeteksi double login (isKicked), segera tutup semua modal lembar ujian & hentikan penalti
   useEffect(() => {
     if (isKicked) {
+      isExplicitTerminalExitRef.current = true;
+      clearCheatTracking(attemptRef.current?.id);
       setIsResetModalOpen(false);
       setIsSessionExpiredModalOpen(false);
       setIsCheatWarningOpen(false);
@@ -1177,6 +1214,8 @@ const CBTPage = () => {
           att = existingAttempts[0];
           const status = att.status || (att as any).status;
           if (status === "finished" || status === "submitted") {
+            isExplicitTerminalExitRef.current = true;
+            clearCheatTracking(att.id);
             sessionStorage.removeItem("activeCBTRoomId");
             const pr = `${student.nisn}_${roomId}`;
             sessionStorage.removeItem(`order_${pr}`);
@@ -1185,6 +1224,7 @@ const CBTPage = () => {
             return;
           }
           if (status === "LOCKED") {
+            clearCheatTracking(att.id);
             setIsLocked(true);
             sessionStorage.removeItem("activeCBTRoomId");
           }
@@ -1467,7 +1507,13 @@ const CBTPage = () => {
       const diff = Math.floor((targetEnd.getTime() - Date.now()) / 1000);
       if (diff <= 0) setIsExamOver(true); setTimeLeft(Math.max(0, diff));
       const sFlagStored = sessionStorage.getItem(`flags_${pr}`); if (sFlagStored) try { setFlaggedQuestions(JSON.parse(sFlagStored)); } catch (e) { }
-      const sConfirmed = sessionStorage.getItem(`confirmed_${pr}`); if (sConfirmed === "true") setIsConfirmed(true);
+      const attStatus = att?.status || (att as any)?.status;
+      const hasPersistedLeave = !!(att?.id && localStorage.getItem(getCheatLeftStorageKey(att.id)));
+      const sConfirmed = sessionStorage.getItem(`confirmed_${pr}`);
+      if (sConfirmed === "true" || (attStatus === "ongoing" && hasPersistedLeave)) {
+        sessionStorage.setItem(`confirmed_${pr}`, "true");
+        setIsConfirmed(true);
+      }
     } catch (e) { console.error(e); } finally { setLoading(false); }
   }, [student?.id, student?.nisn, roomId, navigate, refreshTrigger]);
 
@@ -1587,6 +1633,8 @@ const CBTPage = () => {
     // 2. Subscribe ke Attempt
     const unsubAttempt = pb.collection("attempts").subscribe(attId, (e) => {
       if (e.action === "delete") {
+        isExplicitTerminalExitRef.current = true;
+        clearCheatTracking(attId);
         sessionStorage.removeItem("activeCBTRoomId");
         setIsSubmitModalOpen(false);
         setIsResetModalOpen(true);
@@ -1598,16 +1646,21 @@ const CBTPage = () => {
         setAttempt(e.record as any);
 
         if (newS === "LOCKED") {
+          clearCheatTracking(attId);
           setIsLocked(true);
           sessionStorage.removeItem("activeCBTRoomId");
         } else if (newS === "ongoing") {
           setIsLocked(false);
           localStorage.removeItem(`lock_time_${attId}`);
           if (oldS === "LOCKED") {
+            isExplicitTerminalExitRef.current = true;
+            clearCheatTracking(attId);
             sessionStorage.removeItem("activeCBTRoomId");
             window.location.href = "/";
           }
         } else if ((newS === "finished" || newS === "submitted") && !isSubmittingRef.current) {
+          isExplicitTerminalExitRef.current = true;
+          clearCheatTracking(attId);
           sessionStorage.removeItem("activeCBTRoomId");
           setIsAdminFinishedModalOpen(true);
         }
@@ -1626,8 +1679,12 @@ const CBTPage = () => {
         if (cancelled) return;
         setAttempt(fresh as any);
         const st = (fresh as any).status;
-        if (st === "LOCKED") setIsLocked(true);
-        else if (st === "finished" || st === "submitted") {
+        if (st === "LOCKED") {
+          clearCheatTracking(attId);
+          setIsLocked(true);
+        } else if (st === "finished" || st === "submitted") {
+          isExplicitTerminalExitRef.current = true;
+          clearCheatTracking(attId);
           if (!isSubmittingRef.current) setIsAdminFinishedModalOpen(true);
         }
       } catch { /* 404 ditangani oleh heartbeat */ }
@@ -1667,6 +1724,8 @@ const CBTPage = () => {
           if (isKicked) return;
           if (err?.status === 404) {
             // Jika 404 berarti sesi sudah dihapus/reset oleh admin
+            isExplicitTerminalExitRef.current = true;
+            clearCheatTracking(attempt.id);
             clearInterval(heartbeat);
             clearInterval(timer);
             sessionStorage.removeItem("activeCBTRoomId");
@@ -1679,6 +1738,8 @@ const CBTPage = () => {
             setIsResetModalOpen(true);
           } else if (err?.status === 403) {
             // Jika 403 berarti sesi token expired atau invalid
+            isExplicitTerminalExitRef.current = true;
+            clearCheatTracking(attempt.id);
             clearInterval(heartbeat);
             clearInterval(timer);
             setIsSubmitModalOpen(false);
@@ -1691,7 +1752,8 @@ const CBTPage = () => {
   }, [loading, isExamOver, roomData, attempt]);
 
   useEffect(() => {
-    if (!attempt?.id || isLocked || isExamOver) return;
+    if (!attempt?.id || !isConfirmed || isLocked || isExamOver) return;
+    const attId = attempt.id;
 
     const cancelPenaltyCountdown = () => {
       if (cheatTimerRef.current) {
@@ -1705,12 +1767,57 @@ const CBTPage = () => {
       setPenaltyCountdown(null);
     };
 
-    const triggerPenalty = async () => {
-      if (isKicked || isCheatWarningOpenRef.current || isLocked || isExamOver || isNavigatingOrReloadingRef.current) return;
+    const persistDepartureTime = () => {
+      if (
+        !isConfirmedRef.current ||
+        isLockedRef.current ||
+        isExamOverRef.current ||
+        isKickedRef.current ||
+        isSubmittingRef.current ||
+        isExplicitTerminalExitRef.current
+      ) {
+        return;
+      }
+      const now = Date.now();
+      if (!lastLeftTimeRef.current) {
+        lastLeftTimeRef.current = now;
+      }
+      try {
+        const key = getCheatLeftStorageKey(attId);
+        if (!localStorage.getItem(key)) {
+          localStorage.setItem(key, String(lastLeftTimeRef.current));
+        }
+      } catch {}
+    };
 
-      // Hentikan timer dan countdown segera
-      cancelPenaltyCountdown();
+    const consumeDepartureTime = (): number | null => {
+      const memTs = lastLeftTimeRef.current;
       lastLeftTimeRef.current = null;
+      let storedTs = 0;
+      try {
+        const key = getCheatLeftStorageKey(attId);
+        storedTs = parseInt(localStorage.getItem(key) || "0", 10) || 0;
+        localStorage.removeItem(key);
+      } catch {}
+      const ts = memTs || storedTs;
+      return ts > 0 ? ts : null;
+    };
+
+    const triggerPenalty = async () => {
+      if (
+        isKickedRef.current ||
+        isCheatWarningOpenRef.current ||
+        isLockedRef.current ||
+        isExamOverRef.current ||
+        isNavigatingOrReloadingRef.current ||
+        isSubmittingRef.current
+      ) {
+        return;
+      }
+
+      // Hentikan timer, countdown, dan bersihkan akumulasi keluar agar satu insiden tidak dihitung ganda
+      cancelPenaltyCountdown();
+      clearCheatTracking(attId);
       isCheatWarningOpenRef.current = true; // Kunci ref secara sinkron agar tidak di-override oleh event focus/visibility
 
       const currentAttempt = attemptRef.current || attempt;
@@ -1749,7 +1856,16 @@ const CBTPage = () => {
     };
 
     const startPenaltyCountdown = () => {
-      if (isKicked || cheatTimerRef.current || isCheatWarningOpenRef.current || isLocked || isExamOver) return;
+      if (
+        isKickedRef.current ||
+        cheatTimerRef.current ||
+        isCheatWarningOpenRef.current ||
+        isLockedRef.current ||
+        isExamOverRef.current ||
+        isSubmittingRef.current
+      ) {
+        return;
+      }
 
       setPenaltyCountdown(5);
       if (penaltyCountdownIntervalRef.current) clearInterval(penaltyCountdownIntervalRef.current);
@@ -1775,6 +1891,7 @@ const CBTPage = () => {
           try {
             const screen = await (CheatAlert as any).getScreenState();
             if (screen?.isScreenOn === false || screen?.wasScreenOffRecently) {
+              clearCheatTracking(attId);
               return;
             }
           } catch (_) {}
@@ -1783,58 +1900,107 @@ const CBTPage = () => {
       }, 5000);
     };
 
-    const handleCheatDetection = async (e: Event) => {
-      if (isKicked || isNavigatingOrReloadingRef.current) return;
+    const handleDeparture = async (ignoreOrientation = false) => {
+      if (
+        isKickedRef.current ||
+        isNavigatingOrReloadingRef.current ||
+        isCheatWarningOpenRef.current ||
+        isLockedRef.current ||
+        isSubmittingRef.current
+      ) {
+        return;
+      }
+      if (!ignoreOrientation && orientationChangeRef.current) return;
 
-      if (document.visibilityState === "hidden" || e.type === "blur" || e.type === "appWindowBlur") {
-        if (isCheatWarningOpenRef.current || isLocked) return;
-        if (orientationChangeRef.current) return;
-
-        // Cek apakah event terjadi karena layar HP mati (bukan pindah aplikasi)
-        if (Capacitor.isNativePlatform()) {
-          try {
-            const screen = await (CheatAlert as any).getScreenState();
-            if (screen?.isScreenOn === false || screen?.wasScreenOffRecently) {
-              return;
-            }
-          } catch (_) {}
-        }
-
-        // Record departure time for mobile (where JS might pause)
-        if (!lastLeftTimeRef.current) {
-          lastLeftTimeRef.current = Date.now();
-        }
-
-        startPenaltyCountdown();
-      } else {
-        // Returned to app (focus / appWindowFocus / visibilitychange visible)
-        let wasScreenOff = false;
-        if (Capacitor.isNativePlatform()) {
-          try {
-            const screen = await (CheatAlert as any).getScreenState();
-            if (screen?.wasScreenOffRecently || screen?.isScreenOn === false) {
-              wasScreenOff = true;
-            }
-          } catch (_) {}
-        }
-
-        const hadDepartureTime = lastLeftTimeRef.current;
-        cancelPenaltyCountdown();
-
-        if (hadDepartureTime) {
-          const elapsed = Date.now() - hadDepartureTime;
-          lastLeftTimeRef.current = null;
-          // Hanya beri penalti jika siswa benar-benar meninggalkan aplikasi >= 4800ms (toleransi jitter 200ms) saat JS pause
-          if (elapsed >= 4800 && !wasScreenOff) {
-            triggerPenalty();
+      // Cek apakah event terjadi karena layar HP mati (bukan pindah aplikasi)
+      if (Capacitor.isNativePlatform()) {
+        try {
+          const screen = await (CheatAlert as any).getScreenState();
+          if (screen?.isScreenOn === false || screen?.wasScreenOffRecently) {
             return;
           }
-        }
+        } catch (_) {}
+      }
 
-        // Hanya stopAlarm jika modal peringatan kecurangan tidak sedang aktif
+      persistDepartureTime();
+      startPenaltyCountdown();
+    };
+
+    const handleReturn = async () => {
+      const hadDepartureTime = consumeDepartureTime();
+      cancelPenaltyCountdown();
+
+      if (!hadDepartureTime) {
         if (!isCheatWarningOpenRef.current) {
           try { CheatAlert.stopAlarm(); } catch (err) { }
         }
+        return;
+      }
+
+      const elapsed = Date.now() - hadDepartureTime;
+      if (elapsed <= 0 || elapsed > CHEAT_MAX_PERSISTED_AGE_MS) {
+        return;
+      }
+
+      let wasScreenOff = false;
+      if (Capacitor.isNativePlatform()) {
+        try {
+          const screen = await (CheatAlert as any).getScreenState();
+          if (screen?.wasScreenOffRecently || screen?.isScreenOn === false) {
+            wasScreenOff = true;
+          }
+        } catch (_) {}
+      }
+
+      if (wasScreenOff) {
+        if (!isCheatWarningOpenRef.current) {
+          try { CheatAlert.stopAlarm(); } catch (err) { }
+        }
+        return;
+      }
+
+      // 1. Sekali keluar >= 4,8 detik (termasuk setelah tutup paksa / reload): langsung penalti
+      if (elapsed >= CHEAT_SINGLE_PENALTY_MS) {
+        triggerPenalty();
+        return;
+      }
+
+      // 2. Keluar singkat (1,2–4,7 detik): akumulasi agar trik intip cepat berulang tetap kena
+      if (elapsed >= CHEAT_SHORT_PEEK_MIN_MS) {
+        try {
+          const peekKey = getCheatShortPeekStorageKey(attId);
+          const prevMs = parseInt(localStorage.getItem(peekKey) || "0", 10) || 0;
+          const nextMs = prevMs + elapsed;
+          if (nextMs >= CHEAT_SHORT_PEEK_BUDGET_MS) {
+            localStorage.removeItem(peekKey);
+            setShortPeekNotice(null);
+            triggerPenalty();
+            return;
+          }
+          localStorage.setItem(peekKey, String(nextMs));
+          setShortPeekNotice({ accumulatedMs: nextMs });
+          if (shortPeekNoticeTimerRef.current) clearTimeout(shortPeekNoticeTimerRef.current);
+          shortPeekNoticeTimerRef.current = setTimeout(() => {
+            setShortPeekNotice(null);
+          }, 4000);
+        } catch {}
+      }
+
+      // Hanya stopAlarm jika modal peringatan kecurangan tidak sedang aktif
+      if (!isCheatWarningOpenRef.current) {
+        try { CheatAlert.stopAlarm(); } catch (err) { }
+      }
+    };
+
+    // Evaluasi bila siswa baru saja kembali setelah menutup paksa APK / refresh
+    void handleReturn();
+
+    const handleCheatDetection = (e: Event) => {
+      if (isKickedRef.current || isNavigatingOrReloadingRef.current) return;
+      if (document.visibilityState === "hidden" || e.type === "blur" || e.type === "appWindowBlur") {
+        void handleDeparture(false);
+      } else {
+        void handleReturn();
       }
     };
 
@@ -1843,6 +2009,7 @@ const CBTPage = () => {
       orientationChangeRef.current = true;
       cancelPenaltyCountdown();
       lastLeftTimeRef.current = null;
+      try { localStorage.removeItem(getCheatLeftStorageKey(attId)); } catch {}
       if (!isCheatWarningOpenRef.current) {
         try { CheatAlert.stopAlarm(); } catch (err) { }
       }
@@ -1850,57 +2017,19 @@ const CBTPage = () => {
     };
 
     // 3. Native Capacitor App State Listener (More reliable for Android/iOS)
-    const unsubApp = App.addListener('appStateChange', async ({ isActive }) => {
+    const unsubApp = App.addListener('appStateChange', ({ isActive }) => {
       if (isNavigatingOrReloadingRef.current) return;
-
       if (!isActive) {
-        if (isCheatWarningOpenRef.current || isLocked) return;
-
-        if (Capacitor.isNativePlatform()) {
-          try {
-            const screen = await (CheatAlert as any).getScreenState();
-            if (screen?.isScreenOn === false || screen?.wasScreenOffRecently) {
-              return;
-            }
-          } catch (_) {}
-        }
-
-        // App went to background
-        if (!lastLeftTimeRef.current) {
-          lastLeftTimeRef.current = Date.now();
-        }
-        startPenaltyCountdown();
+        void handleDeparture(true);
       } else {
-        // App returned to foreground
-        let wasScreenOff = false;
-        if (Capacitor.isNativePlatform()) {
-          try {
-            const screen = await (CheatAlert as any).getScreenState();
-            if (screen?.wasScreenOffRecently || screen?.isScreenOn === false) {
-              wasScreenOff = true;
-            }
-          } catch (_) {}
-        }
-
-        const hadDepartureTime = lastLeftTimeRef.current;
-        cancelPenaltyCountdown();
-
-        if (hadDepartureTime) {
-          const elapsed = Date.now() - hadDepartureTime;
-          lastLeftTimeRef.current = null;
-          if (elapsed >= 4800 && !wasScreenOff) {
-            triggerPenalty();
-            return;
-          }
-        }
-
-        if (!isCheatWarningOpenRef.current) {
-          try { CheatAlert.stopAlarm(); } catch (err) { }
-        }
+        void handleReturn();
       }
     });
 
     const handleBeforeUnload = () => {
+      if (!isExplicitTerminalExitRef.current && !isSubmittingRef.current) {
+        persistDepartureTime();
+      }
       isNavigatingOrReloadingRef.current = true;
       try { CheatAlert.stopAlarm(); } catch (err) { }
       cancelPenaltyCountdown();
@@ -1909,9 +2038,11 @@ const CBTPage = () => {
     const handlePageShow = () => {
       // Pastikan flag reload/navigasi reset saat halaman kembali aktif dari background/bfcache
       isNavigatingOrReloadingRef.current = false;
+      void handleReturn();
     };
 
     window.addEventListener("beforeunload", handleBeforeUnload);
+    window.addEventListener("pagehide", handleBeforeUnload);
     window.addEventListener("pageshow", handlePageShow);
 
     const graceTimer = setTimeout(() => {
@@ -1924,11 +2055,12 @@ const CBTPage = () => {
       if (window.screen?.orientation) {
         window.screen.orientation.addEventListener("change", handleOrientationChange);
       }
-    }, 2000);
+    }, 800);
 
     return () => {
       clearTimeout(graceTimer);
       window.removeEventListener("beforeunload", handleBeforeUnload);
+      window.removeEventListener("pagehide", handleBeforeUnload);
       window.removeEventListener("pageshow", handlePageShow);
       if (!isCheatWarningOpenRef.current) {
         try { CheatAlert.stopAlarm(); } catch (err) { }
@@ -1945,7 +2077,7 @@ const CBTPage = () => {
       }
       cancelPenaltyCountdown();
     };
-  }, [attempt?.id, isLocked, isExamOver]);
+  }, [attempt?.id, isConfirmed, isLocked, isExamOver, clearCheatTracking]);
 
   useEffect(() => {
     const p = (e: Event) => { e.preventDefault(); return false; };
@@ -1959,6 +2091,8 @@ const CBTPage = () => {
     if (!student || !roomId || !currentAttempt) return;
 
     if (currentAttempt.status === "finished" || currentAttempt.status === "submitted") {
+      isExplicitTerminalExitRef.current = true;
+      clearCheatTracking(currentAttempt.id);
       const pr = `${student.nisn}_${roomId}`;
       sessionStorage.removeItem(`order_${pr}`);
       sessionStorage.removeItem(`currentIndex_${pr}`);
@@ -2147,7 +2281,9 @@ const CBTPage = () => {
 
       try {
         await pb!.collection("attempts").update(currentAttempt.id, finalPayload);
-        // Berhasil — hapus pending sync flag
+        // Berhasil — hapus pending sync flag & jejak anti-cheat
+        isExplicitTerminalExitRef.current = true;
+        clearCheatTracking(currentAttempt.id);
         if (student && roomId) {
           localStorage.removeItem(`pending_sync_${student.id}_${roomId}`);
         }
@@ -2159,10 +2295,14 @@ const CBTPage = () => {
         if (isKicked) return;
         // Jika 404 (attempt dihapus admin), jangan tampilkan error submit biasa
         if (serverErr?.status === 404) {
+          isExplicitTerminalExitRef.current = true;
+          clearCheatTracking(currentAttempt.id);
           setIsSubmitModalOpen(false);
           setIsResetModalOpen(true);
           return;
         } else if (serverErr?.status === 403) {
+          isExplicitTerminalExitRef.current = true;
+          clearCheatTracking(currentAttempt.id);
           setIsSubmitModalOpen(false);
           setIsSessionExpiredModalOpen(true);
           return;
@@ -2177,6 +2317,8 @@ const CBTPage = () => {
         return;
       }
 
+      isExplicitTerminalExitRef.current = true;
+      clearCheatTracking(currentAttempt.id);
       const pr = `${student.nisn}_${roomId}`;
       sessionStorage.removeItem(`order_${pr}`);
       sessionStorage.removeItem(`currentIndex_${pr}`);
@@ -2555,6 +2697,7 @@ const CBTPage = () => {
           {/* Refresh Button (PC only) — soft refresh without leaving fullscreen */}
           <button onClick={() => {
             isNavigatingOrReloadingRef.current = true;
+            clearCheatTracking(attempt?.id);
             try { CheatAlert.stopAlarm(); } catch (err) { }
             if (cheatTimerRef.current) {
               clearTimeout(cheatTimerRef.current);
@@ -2667,6 +2810,8 @@ const CBTPage = () => {
                 <p className="text-sm text-slate-500 dark:text-slate-400 max-w-xs mx-auto">Tidak ditemukan pertanyaan dalam paket soal ini. Silakan hubungi proktor.</p>
               </div>
               <Button onClick={() => {
+                isExplicitTerminalExitRef.current = true;
+                clearCheatTracking(attempt?.id);
                 sessionStorage.removeItem("activeCBTRoomId");
                 if (student && roomId) {
                   const pr = `${student.nisn}_${roomId}`;
@@ -2693,6 +2838,8 @@ const CBTPage = () => {
               <div className="flex flex-col sm:flex-row gap-3">
                 <Button onClick={() => handleSubmitExam()} className="bg-emerald-600 hover:bg-emerald-700 text-white rounded-2xl h-12 px-8 font-black uppercase text-[10px] tracking-widest shadow-lg shadow-emerald-500/20">Selesaikan Ujian</Button>
                 <Button onClick={() => {
+                  isExplicitTerminalExitRef.current = true;
+                  clearCheatTracking(attempt?.id);
                   sessionStorage.removeItem("activeCBTRoomId");
                   if (student && roomId) {
                     const pr = `${student.nisn}_${roomId}`;
@@ -2971,7 +3118,7 @@ const CBTPage = () => {
           </div>
         </DialogContent>
       </Dialog>
-      <Dialog open={!isKicked && isResetModalOpen} onOpenChange={() => { }}><DialogContent className="max-w-md rounded-2xl p-6 text-center pointer-events-auto bg-white dark:bg-slate-950 border-none shadow-2xl"><AlertCircle className="w-12 h-12 text-red-600 mx-auto mb-2 animate-bounce" /><DialogTitle className="text-lg font-bold dark:text-white">Sesi Ujian Di-Reset</DialogTitle><p className="text-slate-500 dark:text-slate-400 text-sm mt-1">Sesi Anda telah di-reset oleh Pengawas. Silakan login kembali.</p><Button onClick={() => logoutStudent()} className="w-full bg-red-600 hover:bg-red-700 text-white rounded-xl h-11 mt-4"><LogOut className="w-4 h-4 mr-2" /> Keluar & Login Ulang</Button></DialogContent></Dialog>
+      <Dialog open={!isKicked && isResetModalOpen} onOpenChange={() => { }}><DialogContent className="max-w-md rounded-2xl p-6 text-center pointer-events-auto bg-white dark:bg-slate-950 border-none shadow-2xl"><AlertCircle className="w-12 h-12 text-red-600 mx-auto mb-2 animate-bounce" /><DialogTitle className="text-lg font-bold dark:text-white">Sesi Ujian Di-Reset</DialogTitle><p className="text-slate-500 dark:text-slate-400 text-sm mt-1">Sesi Anda telah di-reset oleh Pengawas. Silakan login kembali.</p><Button onClick={() => { isExplicitTerminalExitRef.current = true; clearCheatTracking(attempt?.id); logoutStudent(); }} className="w-full bg-red-600 hover:bg-red-700 text-white rounded-xl h-11 mt-4"><LogOut className="w-4 h-4 mr-2" /> Keluar & Login Ulang</Button></DialogContent></Dialog>
 
       <Dialog open={!isKicked && isSessionExpiredModalOpen} onOpenChange={() => { }}>
         <DialogContent className="max-w-md rounded-2xl p-6 text-center pointer-events-auto bg-white dark:bg-slate-950 border-none shadow-2xl">
@@ -2980,7 +3127,7 @@ const CBTPage = () => {
           <p className="text-slate-500 dark:text-slate-400 text-sm mt-1">
             Sesi masuk Anda telah berakhir atau tidak valid. Tenang, jawaban Anda aman di penyimpanan lokal. Silakan login kembali untuk melanjutkan ujian.
           </p>
-          <Button onClick={() => logoutStudent()} className="w-full bg-amber-500 hover:bg-amber-600 text-white rounded-xl h-11 mt-4">
+          <Button onClick={() => { isExplicitTerminalExitRef.current = true; clearCheatTracking(attempt?.id); logoutStudent(); }} className="w-full bg-amber-500 hover:bg-amber-600 text-white rounded-xl h-11 mt-4">
             <LogOut className="w-4 h-4 mr-2" /> Login Kembali
           </Button>
         </DialogContent>
@@ -3229,6 +3376,8 @@ const CBTPage = () => {
           </div>
           <Button
             onClick={() => {
+              isExplicitTerminalExitRef.current = true;
+              clearCheatTracking(attempt?.id);
               setIsAdminFinishedModalOpen(false);
               const pr = `${student?.nisn}_${roomId}`;
               sessionStorage.removeItem(`order_${pr}`);
@@ -3248,6 +3397,25 @@ const CBTPage = () => {
           </Button>
         </DialogContent>
       </Dialog>
+
+      {/* Peringatan Akumulasi Keluar Singkat (< 4.8 detik) */}
+      {!isKicked && shortPeekNotice !== null && penaltyCountdown === null && (
+        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[9998] pointer-events-none px-4 w-full max-w-md">
+          <div className="bg-amber-600 text-white rounded-2xl shadow-xl p-3.5 border border-amber-400/40 flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-white/20 flex items-center justify-center flex-shrink-0 font-black text-xs tabular-nums text-white border border-white/30">
+              {(shortPeekNotice.accumulatedMs / 1000).toFixed(1)}s
+            </div>
+            <div className="flex-1 min-w-0 text-left">
+              <p className="font-black text-xs uppercase tracking-wider text-amber-100 flex items-center gap-1.5">
+                <ShieldAlert className="w-3.5 h-3.5 text-white shrink-0" /> Peringatan Keluar Singkat
+              </p>
+              <p className="text-[11px] font-semibold text-white/95 leading-tight mt-0.5">
+                Akumulasi di luar layar {(shortPeekNotice.accumulatedMs / 1000).toFixed(1)}d / {(CHEAT_SHORT_PEEK_BUDGET_MS / 1000).toFixed(0)}d. Keluar berulang akan dicatat sebagai pelanggaran.
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Peringatan Hitung Mundur Penalti 5 Detik */}
       {!isKicked && penaltyCountdown !== null && (
@@ -3333,7 +3501,11 @@ const CBTPage = () => {
             </div>
           </div>
           <Button
-            onClick={() => window.location.reload()}
+            onClick={() => {
+              isExplicitTerminalExitRef.current = true;
+              clearCheatTracking(attempt?.id);
+              window.location.reload();
+            }}
             className="w-full bg-amber-600 hover:bg-amber-700 active:bg-amber-800 text-white font-black uppercase tracking-widest h-12 rounded-2xl mt-5 transition-colors shadow-lg shadow-amber-600/20"
           >
             PERIKSA ULANG & MUAT ULANG
