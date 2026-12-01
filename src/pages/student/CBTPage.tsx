@@ -6,9 +6,18 @@ import {
   saveWarmupState,
   clearWarmupState,
   getActiveRoomFallbackKey,
-  lockViewportDocumentScroll,
+  getCheatLeftModeKey,
+  getCheatReloadSessionKey,
+  detectNavigationType,
+  getNavigationOriginMs,
+  isRefreshDeparture,
   type CBTWarmupState,
 } from "../../lib/cbtWarmup";
+import {
+  CBT_MOBILE_FOOTER_CLASS,
+  CBT_SHELL_CLASS,
+  useCBTViewportLayout,
+} from "../../hooks/useCBTViewportLayout";
 import React, { useEffect, useState, useCallback, useRef } from "react";
 import { Capacitor, registerPlugin } from "@capacitor/core";
 import { useParams, useNavigate } from "react-router-dom";
@@ -16,7 +25,7 @@ import { App } from "@capacitor/app";
 
 const CHEAT_SINGLE_PENALTY_MS = 4800;
 const CHEAT_SHORT_PEEK_MIN_MS = 1200;
-const CHEAT_SHORT_PEEK_BUDGET_MS = 6000;
+const CHEAT_SHORT_PEEK_BUDGET_MS = 10000;
 const CHEAT_MAX_PERSISTED_AGE_MS = 12 * 60 * 60 * 1000;
 
 const getCheatLeftStorageKey = (attId: string) => `cbt_left_at_${attId}`;
@@ -357,7 +366,7 @@ const CBTPage = () => {
   const [isProfileOpen, setIsProfileOpen] = useState(false);
   const isOnline = useNetworkStatus();
 
-  useEffect(() => lockViewportDocumentScroll(), []);
+  const cbtLayout = useCBTViewportLayout();
 
   // ── MERGE JAWABAN PER-SOAL (anti-timpa) ────────────────────────────────
   // MASALAH: `update({answers: u})` mengganti SELURUH objek answers. Jika dua
@@ -519,7 +528,9 @@ const CBTPage = () => {
     if (attId) {
       try {
         localStorage.removeItem(getCheatLeftStorageKey(attId));
+        localStorage.removeItem(getCheatLeftModeKey(attId));
         localStorage.removeItem(getCheatShortPeekStorageKey(attId));
+        sessionStorage.removeItem(getCheatReloadSessionKey(attId));
       } catch {}
     }
   }, []);
@@ -1811,7 +1822,7 @@ const CBTPage = () => {
       setPenaltyCountdown(null);
     };
 
-    const persistDepartureTime = () => {
+    const persistDepartureTime = (mode: "leave" | "unload" = "leave") => {
       if (
         !isConfirmedRef.current ||
         isLockedRef.current ||
@@ -1828,23 +1839,46 @@ const CBTPage = () => {
       }
       try {
         const key = getCheatLeftStorageKey(attId);
-        if (!localStorage.getItem(key)) {
+        const modeKey = getCheatLeftModeKey(attId);
+        const existingRaw = localStorage.getItem(key);
+        const existingTs = existingRaw ? parseInt(existingRaw, 10) || 0 : 0;
+
+        if (!existingTs) {
           localStorage.setItem(key, String(lastLeftTimeRef.current));
+          localStorage.setItem(modeKey, mode);
+        } else if (mode === "unload" && now - existingTs <= 2000) {
+          // Blur/visibilitychange yang terjadi sesaat sebelum unload adalah bagian dari refresh halaman
+          localStorage.setItem(modeKey, "unload");
         }
       } catch {}
     };
 
-    const consumeDepartureTime = (): number | null => {
+    const consumeDepartureTime = (): {
+      ts: number;
+      mode: string | null;
+      reloadAt: number | null;
+    } | null => {
       const memTs = lastLeftTimeRef.current;
       lastLeftTimeRef.current = null;
       let storedTs = 0;
+      let mode: string | null = null;
+      let reloadAt: number | null = null;
       try {
         const key = getCheatLeftStorageKey(attId);
+        const modeKey = getCheatLeftModeKey(attId);
+        const reloadKey = getCheatReloadSessionKey(attId);
+
         storedTs = parseInt(localStorage.getItem(key) || "0", 10) || 0;
+        mode = localStorage.getItem(modeKey);
+        const reloadRaw = parseInt(sessionStorage.getItem(reloadKey) || "0", 10) || 0;
+        reloadAt = reloadRaw > 0 ? reloadRaw : null;
+
         localStorage.removeItem(key);
+        localStorage.removeItem(modeKey);
+        sessionStorage.removeItem(reloadKey);
       } catch {}
       const ts = memTs || storedTs;
-      return ts > 0 ? ts : null;
+      return ts > 0 ? { ts, mode, reloadAt } : null;
     };
 
     const triggerPenalty = async () => {
@@ -1970,18 +2004,34 @@ const CBTPage = () => {
       startPenaltyCountdown();
     };
 
-    const handleReturn = async () => {
-      const hadDepartureTime = consumeDepartureTime();
+    const handleReturn = async (isInitialLoadCheck = false) => {
+      const departure = consumeDepartureTime();
       cancelPenaltyCountdown();
 
-      if (!hadDepartureTime) {
+      if (!departure) {
         if (!isCheatWarningOpenRef.current) {
           try { CheatAlert.stopAlarm(); } catch (err) { }
         }
         return;
       }
 
-      const elapsed = Date.now() - hadDepartureTime;
+      if (
+        isRefreshDeparture({
+          isInitialLoadCheck,
+          navType: detectNavigationType(),
+          navigationOriginMs: getNavigationOriginMs(),
+          departureMs: departure.ts,
+          mode: departure.mode,
+          reloadAtMs: departure.reloadAt,
+        })
+      ) {
+        if (!isCheatWarningOpenRef.current) {
+          try { CheatAlert.stopAlarm(); } catch (err) { }
+        }
+        return;
+      }
+
+      const elapsed = Date.now() - departure.ts;
       if (elapsed <= 0 || elapsed > CHEAT_MAX_PERSISTED_AGE_MS) {
         return;
       }
@@ -2037,14 +2087,14 @@ const CBTPage = () => {
     };
 
     // Evaluasi bila siswa baru saja kembali setelah menutup paksa APK / refresh
-    void handleReturn();
+    void handleReturn(true);
 
     const handleCheatDetection = (e: Event) => {
       if (isKickedRef.current || isNavigatingOrReloadingRef.current) return;
       if (document.visibilityState === "hidden" || e.type === "blur" || e.type === "appWindowBlur") {
         void handleDeparture(false);
       } else {
-        void handleReturn();
+        void handleReturn(false);
       }
     };
 
@@ -2053,7 +2103,10 @@ const CBTPage = () => {
       orientationChangeRef.current = true;
       cancelPenaltyCountdown();
       lastLeftTimeRef.current = null;
-      try { localStorage.removeItem(getCheatLeftStorageKey(attId)); } catch {}
+      try {
+        localStorage.removeItem(getCheatLeftStorageKey(attId));
+        localStorage.removeItem(getCheatLeftModeKey(attId));
+      } catch {}
       if (!isCheatWarningOpenRef.current) {
         try { CheatAlert.stopAlarm(); } catch (err) { }
       }
@@ -2066,13 +2119,16 @@ const CBTPage = () => {
       if (!isActive) {
         void handleDeparture(true);
       } else {
-        void handleReturn();
+        void handleReturn(false);
       }
     });
 
     const handleBeforeUnload = () => {
       if (!isExplicitTerminalExitRef.current && !isSubmittingRef.current) {
-        persistDepartureTime();
+        try {
+          sessionStorage.setItem(getCheatReloadSessionKey(attId), String(Date.now()));
+        } catch {}
+        persistDepartureTime("unload");
       }
       isNavigatingOrReloadingRef.current = true;
       try { CheatAlert.stopAlarm(); } catch (err) { }
@@ -2082,7 +2138,7 @@ const CBTPage = () => {
     const handlePageShow = () => {
       // Pastikan flag reload/navigasi reset saat halaman kembali aktif dari background/bfcache
       isNavigatingOrReloadingRef.current = false;
-      void handleReturn();
+      void handleReturn(true);
     };
 
     window.addEventListener("beforeunload", handleBeforeUnload);
@@ -2462,8 +2518,11 @@ const CBTPage = () => {
 
   if (loading) {
     return (
-      <div className="fixed inset-0 h-full w-full bg-slate-50 dark:bg-slate-950 flex flex-col overflow-hidden">
-        <header className="shrink-0 w-full z-50 bg-white/90 dark:bg-slate-900/90 backdrop-blur-3xl border-b border-slate-100 dark:border-slate-800 min-h-[3.25rem] sm:min-h-[4.5rem] h-auto px-4 pt-[max(0.25rem,env(safe-area-inset-top,0px))] sm:pt-0 sm:px-8 flex items-center justify-between shadow-sm">
+      <div
+        className={CBT_SHELL_CLASS}
+        style={{ height: cbtLayout.viewportHeight ? `${cbtLayout.viewportHeight}px` : "100dvh" }}
+      >
+        <header ref={cbtLayout.setHeaderEl} className={cbtLayout.headerClassName}>
           <Skeleton className="h-10 w-24 sm:w-32 rounded-2xl" />
           <div className="hidden sm:flex items-center gap-2 px-4 py-2 rounded-full bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/50 text-emerald-700 dark:text-emerald-300 text-xs font-bold tracking-wide animate-pulse">
             <span className="w-2 h-2 rounded-full bg-emerald-500 animate-ping" />
@@ -2478,8 +2537,18 @@ const CBTPage = () => {
           </div>
         </header>
 
-        <div className="flex-1 flex flex-col lg:flex-row overflow-hidden">
-          <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-6 space-y-4 sm:space-y-6">
+        <div
+          className="fixed inset-x-0 flex flex-col lg:flex-row overflow-hidden"
+          style={{
+            top: `${cbtLayout.headerHeight}px`,
+            ...(cbtLayout.middleHeight ? { height: `${cbtLayout.middleHeight}px` } : { bottom: "0px" }),
+          }}
+        >
+          <div
+            data-cbt-scroll="true"
+            className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-6 space-y-4 sm:space-y-6 overscroll-y-contain"
+            style={{ WebkitOverflowScrolling: "touch", touchAction: "pan-y" }}
+          >
             <div className="bg-white dark:bg-slate-900 rounded-[25px] sm:rounded-[40px] border border-slate-100 dark:border-slate-800 p-6 sm:p-10 space-y-8 shadow-sm">
               <div className="flex items-center gap-4">
                 <Skeleton className="h-12 w-12 sm:h-16 sm:w-16 rounded-[1.5rem] sm:rounded-[2rem]" />
@@ -2583,8 +2652,15 @@ const CBTPage = () => {
     const cheatLimit = roomData?.cheat_limit || 3;
 
     return (
-      <div className="fixed inset-0 h-full w-full bg-slate-50 dark:bg-slate-950 flex items-center justify-center p-4 overflow-hidden">
-        <div className="w-full max-w-lg max-h-full bg-white dark:bg-slate-900 rounded-[2.5rem] shadow-2xl border border-slate-100 dark:border-slate-800 overflow-y-auto">
+      <div
+        className="fixed inset-x-0 top-0 bg-slate-50 dark:bg-slate-950 flex items-center justify-center p-4 overflow-hidden"
+        style={{ height: cbtLayout.viewportHeight ? `${cbtLayout.viewportHeight}px` : "100dvh" }}
+      >
+        <div
+          data-cbt-scroll="true"
+          className="w-full max-w-lg max-h-full bg-white dark:bg-slate-900 rounded-[2.5rem] shadow-2xl border border-slate-100 dark:border-slate-800 overflow-y-auto overscroll-y-contain"
+          style={{ WebkitOverflowScrolling: "touch", touchAction: "pan-y" }}
+        >
           {/* Header */}
           <div className="bg-emerald-600 p-6 sm:p-8 text-center relative overflow-hidden">
             <div className="absolute inset-0 bg-[radial-gradient(circle_at_top_right,rgba(255,255,255,0.1),transparent)]"></div>
@@ -2683,7 +2759,10 @@ const CBTPage = () => {
   }
 
   return (
-    <div className="fixed inset-0 h-full w-full bg-slate-50 dark:bg-slate-950 flex flex-col overflow-hidden select-none font-sans">
+    <div
+      className={CBT_SHELL_CLASS}
+      style={{ height: cbtLayout.viewportHeight ? `${cbtLayout.viewportHeight}px` : "100dvh" }}
+    >
       {canFullscreen && !isExamBrowser && !isFullscreen && !loading && !isLocked && (
         <div className="fixed inset-0 z-[45] bg-slate-900/90 backdrop-blur-md flex flex-col items-center justify-center p-6 text-center animate-in fade-in duration-300">
           <div className="w-20 h-20 bg-amber-100/20 rounded-3xl flex items-center justify-center mb-6 border border-amber-500/30">
@@ -2740,7 +2819,7 @@ const CBTPage = () => {
           </div>
         </div>
       )}
-      <header className="shrink-0 w-full z-50 bg-white/90 dark:bg-slate-900/90 backdrop-blur-3xl border-b border-slate-100 dark:border-slate-800 min-h-[2.85rem] sm:min-h-[4.5rem] h-auto px-2.5 pt-[max(0.25rem,env(safe-area-inset-top,0px))] pb-1 sm:px-8 sm:py-0 flex items-center justify-between shadow-sm">
+      <header ref={cbtLayout.setHeaderEl} className={cbtLayout.headerClassName}>
         <div className="flex items-center gap-1.5 sm:gap-4">
           <div className="flex items-center gap-1.5 sm:gap-3 bg-slate-100 dark:bg-slate-800 px-2 sm:px-4 py-1 sm:py-2 rounded-xl sm:rounded-2xl border border-slate-200 dark:border-slate-700 shadow-sm">
             {/* Mobile: sync icon replaces clock when syncing */}
@@ -2874,8 +2953,17 @@ const CBTPage = () => {
         </div>
       </header>
 
-      <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
+      <div
+        className="fixed inset-x-0 flex flex-col lg:flex-row overflow-hidden"
+        style={{
+          top: `${cbtLayout.headerHeight}px`,
+          ...(cbtLayout.middleHeight
+            ? { height: `${cbtLayout.middleHeight}px` }
+            : { bottom: `${cbtLayout.footerHeight}px` }),
+        }}
+      >
         <div
+          data-cbt-scroll="true"
           className="flex-1 min-h-0 overflow-y-auto p-2 pb-6 sm:p-6 space-y-2.5 sm:space-y-6 text-slate-800 overscroll-y-contain"
           onClick={(e) => {
             const target = e.target as HTMLElement;
@@ -3096,7 +3184,7 @@ const CBTPage = () => {
         </aside>
       </div>
 
-      <div className="shrink-0 bg-white/95 dark:bg-slate-900/95 backdrop-blur-2xl border-t border-slate-100 dark:border-slate-800 px-3 py-2 sm:p-6 lg:hidden flex justify-between items-center z-40 pb-[max(0.5rem,env(safe-area-inset-bottom,0px))]">
+      <div ref={cbtLayout.setFooterEl} className={CBT_MOBILE_FOOTER_CLASS}>
         <button
           type="button"
           disabled={currentQuestionIndex === 0}
@@ -3497,9 +3585,12 @@ const CBTPage = () => {
         </DialogContent>
       </Dialog>
 
-      {/* Peringatan Akumulasi Keluar Singkat (< 4.8 detik) */}
+      {/* Peringatan Akumulasi Keluar Singkat (< 4.8 detik, batas 10 detik) */}
       {!isKicked && shortPeekNotice !== null && penaltyCountdown === null && (
-        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[9998] pointer-events-none px-4 w-full max-w-md">
+        <div
+          className="fixed left-1/2 -translate-x-1/2 z-[9998] pointer-events-none px-4 w-full max-w-md"
+          style={{ top: `${Math.max(12, cbtLayout.headerHeight + 8)}px` }}
+        >
           <div className="bg-amber-600 text-white rounded-2xl shadow-xl p-3.5 border border-amber-400/40 flex items-center gap-3">
             <div className="w-10 h-10 rounded-xl bg-white/20 flex items-center justify-center flex-shrink-0 font-black text-xs tabular-nums text-white border border-white/30">
               {(shortPeekNotice.accumulatedMs / 1000).toFixed(1)}s

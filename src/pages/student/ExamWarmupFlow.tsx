@@ -11,7 +11,6 @@ import {
   LogOut,
   Monitor,
   Moon,
-  ShieldAlert,
   ShieldCheck,
   Sparkles,
   Sun,
@@ -38,6 +37,11 @@ import {
   type WarmupRoomMeta,
   saveWarmupState,
 } from "../../lib/cbtWarmup";
+import {
+  CBT_MOBILE_FOOTER_CLASS,
+  CBT_SHELL_CLASS,
+  useCBTViewportLayout,
+} from "../../hooks/useCBTViewportLayout";
 
 export interface ExamWarmupFlowProps {
   roomMeta?: WarmupRoomMeta;
@@ -112,6 +116,7 @@ export const ExamWarmupFlow: React.FC<ExamWarmupFlowProps> = ({
   onConfirmStart,
 }) => {
   const { theme, setTheme } = useTheme();
+  const cbtLayout = useCBTViewportLayout();
   const [warmup, setWarmup] = useState<CBTWarmupState>(initialState);
   const [fontSize, setFontSize] = useState<number>(1);
   const [isNavModalOpen, setIsNavModalOpen] = useState<boolean>(false);
@@ -155,7 +160,6 @@ export const ExamWarmupFlow: React.FC<ExamWarmupFlowProps> = ({
   const flaggedQuestions = warmup.flagged || {};
 
   const durationMinutes = roomMeta?.duration || 60;
-  const cheatLimit = roomMeta?.cheat_limit || 3;
   const subjectName = roomMeta?.subject || "Ujian CBT";
   const roomName = roomMeta?.room_name || roomMeta?.examTitle || "Ruang Ujian";
   const teacherName = roomMeta?.teacherName || "";
@@ -235,9 +239,9 @@ export const ExamWarmupFlow: React.FC<ExamWarmupFlowProps> = ({
     .toString()
     .padStart(2, "0")}:${(headerTimerSeconds % 60).toString().padStart(2, "0")}`;
 
-  // Shared CBT Header (visually identical to CBTPage.tsx header, clearly tagged SIMULASI / KONFIRMASI)
+  // Shared CBT Header (visually identical to CBTPage.tsx header, fixed top bar with safe-area support)
   const cbtHeader = (
-    <header className="shrink-0 w-full z-50 bg-white/90 dark:bg-slate-900/90 backdrop-blur-3xl border-b border-slate-100 dark:border-slate-800 min-h-[2.85rem] sm:min-h-[4.5rem] h-auto px-2.5 pt-[max(0.25rem,env(safe-area-inset-top,0px))] pb-1 sm:px-8 sm:py-0 flex items-center justify-between shadow-sm">
+    <header ref={cbtLayout.setHeaderEl} className={cbtLayout.headerClassName}>
       <div className="flex items-center gap-1.5 sm:gap-4">
         <div
           className="flex items-center gap-1.5 sm:gap-2.5 bg-amber-50 dark:bg-amber-950/40 px-2 sm:px-3.5 py-1 sm:py-2 rounded-xl sm:rounded-2xl border border-amber-200 dark:border-amber-800/60 shadow-sm"
@@ -401,11 +405,20 @@ export const ExamWarmupFlow: React.FC<ExamWarmupFlowProps> = ({
     const canStartExam = confirmSecondsLeft === 0 && warmup.isAgreed && !isEnteringCBT;
 
     return (
-      <div className="fixed inset-0 h-full w-full bg-slate-50 dark:bg-slate-950 flex flex-col overflow-hidden select-none font-sans">
+      <div
+        className={CBT_SHELL_CLASS}
+        style={{ height: cbtLayout.viewportHeight ? `${cbtLayout.viewportHeight}px` : "100dvh" }}
+      >
         {cbtHeader}
         <div
-          className="flex-1 min-h-0 overflow-y-auto px-3 sm:px-6 py-5 sm:py-8 pb-[max(1.5rem,env(safe-area-inset-bottom,0px))] flex flex-col items-center overscroll-y-contain"
-          style={{ WebkitOverflowScrolling: "touch" }}
+          data-cbt-scroll="true"
+          className="fixed inset-x-0 overflow-y-auto px-3 sm:px-6 py-5 sm:py-8 pb-[max(1.5rem,env(safe-area-inset-bottom,0px))] flex flex-col items-center overscroll-y-contain"
+          style={{
+            top: `${cbtLayout.headerHeight}px`,
+            ...(cbtLayout.middleHeight ? { height: `${cbtLayout.middleHeight}px` } : { bottom: "0px" }),
+            WebkitOverflowScrolling: "touch",
+            touchAction: "pan-y",
+          }}
         >
           <div className="w-full max-w-lg bg-white dark:bg-slate-900 rounded-2xl sm:rounded-3xl border border-slate-200 dark:border-slate-800 shadow-xl overflow-hidden m-auto">
             <div className="bg-emerald-600 px-5 py-5 sm:px-6 sm:py-6 text-white">
@@ -455,36 +468,6 @@ export const ExamWarmupFlow: React.FC<ExamWarmupFlowProps> = ({
                     className="h-full w-full bg-emerald-600 dark:bg-emerald-400 origin-left transition-transform duration-300 ease-linear"
                     style={{ transform: `scaleX(${progressRatio})` }}
                   />
-                </div>
-              </div>
-
-              {/* Info Peserta & Durasi Asli */}
-              <div className="grid grid-cols-2 gap-2.5">
-                <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-800 p-3">
-                  <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                    Peserta
-                  </p>
-                  <p className="text-xs font-bold text-slate-800 dark:text-slate-100 truncate mt-0.5">
-                    {student?.name || "Siswa"}
-                  </p>
-                  {student?.className && (
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      Kelas {student.className}
-                    </p>
-                  )}
-                </div>
-                <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-800 p-3">
-                  <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                    Durasi Ujian Asli
-                  </p>
-                  <p className="text-xs font-bold text-emerald-700 dark:text-emerald-400 mt-0.5 flex items-center gap-1">
-                    <Clock className="w-3.5 h-3.5 shrink-0" />
-                    {durationMinutes} Menit Utuh
-                  </p>
-                  <p className="text-[11px] text-rose-600 dark:text-rose-400 font-semibold flex items-center gap-1 mt-0.5">
-                    <ShieldAlert className="w-3 h-3 shrink-0" />
-                    Batas {cheatLimit}x pelanggaran
-                  </p>
                 </div>
               </div>
 
@@ -575,14 +558,26 @@ export const ExamWarmupFlow: React.FC<ExamWarmupFlowProps> = ({
     );
   }
 
-  // STAGE 1: TAMPILAN SIMULASI PERSIS CBT (QuestionRenderer + Aside Nav + Mobile Bottom Bar)
+  // STAGE 1: TAMPILAN SIMULASI PERSIS CBT (QuestionRenderer + Aside Nav + Floating Bottom Bar)
   return (
-    <div className="fixed inset-0 h-full w-full bg-slate-50 dark:bg-slate-950 flex flex-col overflow-hidden select-none font-sans">
+    <div
+      className={CBT_SHELL_CLASS}
+      style={{ height: cbtLayout.viewportHeight ? `${cbtLayout.viewportHeight}px` : "100dvh" }}
+    >
       {cbtHeader}
 
-      <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
+      <div
+        className="fixed inset-x-0 flex flex-col lg:flex-row overflow-hidden"
+        style={{
+          top: `${cbtLayout.headerHeight}px`,
+          ...(cbtLayout.middleHeight
+            ? { height: `${cbtLayout.middleHeight}px` }
+            : { bottom: `${cbtLayout.footerHeight}px` }),
+        }}
+      >
         {/* Left: Question Area (Identical to CBTPage.tsx) */}
         <div
+          data-cbt-scroll="true"
           className="flex-1 min-h-0 overflow-y-auto p-2 pb-6 sm:p-6 space-y-2.5 sm:space-y-4 text-slate-800 overscroll-y-contain"
           style={{
             fontSize: `${fontSize === 1 ? "inherit" : `${fontSize * 100}%`}`,
@@ -718,8 +713,11 @@ export const ExamWarmupFlow: React.FC<ExamWarmupFlowProps> = ({
         </aside>
       </div>
 
-      {/* Mobile Bottom Navigation Bar (Docked flex footer outside scroller so WKWebView/SEB never scrolls or bounces it) */}
-      <div className="shrink-0 bg-white/95 dark:bg-slate-900/95 backdrop-blur-2xl border-t border-slate-100 dark:border-slate-800 px-3 py-2 sm:p-6 lg:hidden flex justify-between items-center z-40 pb-[max(0.5rem,env(safe-area-inset-bottom,0px))]">
+      {/* Mobile Bottom Navigation Bar (Fixed floating bar pinned at bottom for SEB iOS WKWebView) */}
+      <div
+        ref={cbtLayout.setFooterEl}
+        className={CBT_MOBILE_FOOTER_CLASS}
+      >
         <button
           type="button"
           disabled={currentIndex === 0}

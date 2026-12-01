@@ -108,13 +108,101 @@ export function clearWarmupState(studentId?: string, roomId?: string): void {
   }
 }
 
+export function getCheatLeftModeKey(attemptId: string): string {
+  return `cbt_left_mode_${attemptId}`;
+}
+
+export function getCheatReloadSessionKey(attemptId: string): string {
+  return `cbt_reload_at_${attemptId}`;
+}
+
+export function detectNavigationType(): string {
+  if (typeof window === "undefined" || typeof performance === "undefined") return "navigate";
+  try {
+    const entries = performance.getEntriesByType?.("navigation") as
+      | PerformanceNavigationTiming[]
+      | undefined;
+    if (entries && entries.length > 0 && entries[0]?.type) {
+      return entries[0].type;
+    }
+    const legacyNav = (performance as unknown as { navigation?: { type?: number } }).navigation;
+    if (legacyNav?.type === 1) return "reload";
+  } catch {}
+  return "navigate";
+}
+
+export function getNavigationOriginMs(): number {
+  if (typeof performance === "undefined") return Date.now();
+  if (typeof performance.timeOrigin === "number" && performance.timeOrigin > 0) {
+    return performance.timeOrigin;
+  }
+  const legacyTiming = (performance as unknown as { timing?: { navigationStart?: number } }).timing;
+  if (legacyTiming?.navigationStart && legacyTiming.navigationStart > 0) {
+    return legacyTiming.navigationStart;
+  }
+  return Date.now();
+}
+
 /**
- * Mengunci scroll level-dokumen (html, body, #root) saat mode CBT / Simulasi aktif
- * agar WKWebView iOS (termasuk Safe Exam Browser) tidak menggeser/memantul seluruh
- * halaman naik-turun dan header/footer tetap diam pada posisinya.
+ * Membedakan refresh halaman murni (F5 / tombol reload browser / reload SEB)
+ * dengan aksi keluar-masuk tab/aplikasi atau tutup paksa APK.
+ */
+export function isRefreshDeparture(params: {
+  isInitialLoadCheck: boolean;
+  navType: string;
+  navigationOriginMs: number;
+  departureMs: number;
+  mode: string | null;
+  reloadAtMs: number | null;
+}): boolean {
+  const { isInitialLoadCheck, navType, navigationOriginMs, departureMs, mode, reloadAtMs } = params;
+  if (!isInitialLoadCheck) {
+    return false;
+  }
+  const isReloadNav = navType === "reload";
+  const hasReloadSession = !!(reloadAtMs && reloadAtMs > 0);
+  if (!isReloadNav && !hasReloadSession) {
+    return false;
+  }
+  if (mode === "unload" && (!navigationOriginMs || departureMs <= navigationOriginMs + 1000)) {
+    return true;
+  }
+  const msBeforeOrigin = navigationOriginMs - departureMs;
+  const rightBeforeOrigin =
+    navigationOriginMs > 0 && msBeforeOrigin >= -500 && msBeforeOrigin <= 2500;
+  const msBeforeUnload = reloadAtMs ? reloadAtMs - departureMs : Infinity;
+  const rightBeforeUnload =
+    !!(reloadAtMs && reloadAtMs > 0 && msBeforeUnload >= -200 && msBeforeUnload <= 2500);
+  return isReloadNav && (rightBeforeOrigin || rightBeforeUnload);
+}
+
+let activeViewportLocks = 0;
+let releaseViewportLockImpl: (() => void) | null = null;
+
+/**
+ * Mengunci scroll level-dokumen (html, body, #root) serta mencegah rubber-band
+ * WKWebView iOS (termasuk Safe Exam Browser) tanpa memakai position:fixed pada body
+ * agar posisi header & bottom bar fixed tetap stabil terhadap viewport.
  */
 export function lockViewportDocumentScroll(): () => void {
-  if (typeof document === "undefined") return () => {};
+  if (typeof window === "undefined" || typeof document === "undefined") {
+    return () => {};
+  }
+
+  activeViewportLocks += 1;
+  if (activeViewportLocks > 1) {
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      activeViewportLocks = Math.max(0, activeViewportLocks - 1);
+      if (activeViewportLocks === 0 && releaseViewportLockImpl) {
+        releaseViewportLockImpl();
+        releaseViewportLockImpl = null;
+      }
+    };
+  }
+
   const html = document.documentElement;
   const body = document.body;
   const root = document.getElementById("root");
@@ -123,10 +211,8 @@ export function lockViewportDocumentScroll(): () => void {
     htmlHeight: html.style.height,
     htmlOverscroll: html.style.overscrollBehavior,
     bodyOverflow: body.style.overflow,
-    bodyPosition: body.style.position,
-    bodyInset: body.style.inset,
-    bodyWidth: body.style.width,
     bodyHeight: body.style.height,
+    bodyMargin: body.style.margin,
     bodyOverscroll: body.style.overscrollBehavior,
     rootHeight: root?.style.height ?? "",
     rootOverflow: root?.style.overflow ?? "",
@@ -137,10 +223,8 @@ export function lockViewportDocumentScroll(): () => void {
   html.style.overscrollBehavior = "none";
 
   body.style.overflow = "hidden";
-  body.style.position = "fixed";
-  body.style.inset = "0";
-  body.style.width = "100%";
   body.style.height = "100%";
+  body.style.margin = "0";
   body.style.overscrollBehavior = "none";
 
   if (root) {
@@ -148,21 +232,169 @@ export function lockViewportDocumentScroll(): () => void {
     root.style.overflow = "hidden";
   }
 
-  window.scrollTo(0, 0);
+  let startX = 0;
+  let startY = 0;
+  let lastY = 0;
+  let focusResetTimer: ReturnType<typeof setTimeout> | null = null;
 
-  return () => {
+  const isEditingElement = (el: Element | null): boolean => {
+    if (!el) return false;
+    const htmlEl = el as HTMLElement;
+    return (
+      el.tagName === "INPUT" ||
+      el.tagName === "TEXTAREA" ||
+      el.tagName === "SELECT" ||
+      htmlEl.isContentEditable
+    );
+  };
+
+  const resetWindowScroll = () => {
+    if (isEditingElement(document.activeElement)) return;
+    if (window.scrollY !== 0 || window.scrollX !== 0) {
+      window.scrollTo(0, 0);
+    }
+  };
+
+  const onFocusOut = () => {
+    if (focusResetTimer) clearTimeout(focusResetTimer);
+    focusResetTimer = setTimeout(resetWindowScroll, 80);
+  };
+
+  const resolveElement = (target: EventTarget | null): Element | null => {
+    if (target instanceof Element) return target;
+    if (target && typeof target === "object" && "parentElement" in target) {
+      return (target as Node).parentElement;
+    }
+    return null;
+  };
+
+  const findScrollableY = (target: EventTarget | null): HTMLElement | null => {
+    let cur = resolveElement(target);
+    let fallbackCbtScroller: HTMLElement | null = null;
+    while (cur && cur !== body && cur !== html) {
+      if (cur instanceof HTMLElement) {
+        if (cur.dataset?.cbtScroll === "true") {
+          fallbackCbtScroller = cur;
+          if (cur.scrollHeight > cur.clientHeight + 1) {
+            return cur;
+          }
+        } else {
+          const oy = window.getComputedStyle(cur).overflowY;
+          // Abaikan wrapper horizontal-only (mis. overflow-x-auto di tabel Benar/Salah atau Matriks)
+          // yang menurut CSS spec ikut berstatus computed overflowY:"auto" walau scrollHeight === clientHeight.
+          if (
+            (oy === "auto" || oy === "scroll") &&
+            cur.scrollHeight > cur.clientHeight + 1
+          ) {
+            return cur;
+          }
+        }
+      }
+      cur = cur.parentElement;
+    }
+    return fallbackCbtScroller;
+  };
+
+  const findScrollableX = (target: EventTarget | null): HTMLElement | null => {
+    let cur = resolveElement(target);
+    while (cur && cur !== body && cur !== html) {
+      if (cur instanceof HTMLElement) {
+        const ox = window.getComputedStyle(cur).overflowX;
+        if ((ox === "auto" || ox === "scroll") && cur.scrollWidth > cur.clientWidth + 1) {
+          return cur;
+        }
+      }
+      cur = cur.parentElement;
+    }
+    return null;
+  };
+
+  const onTouchStart = (e: TouchEvent) => {
+    if (e.touches.length === 1) {
+      startX = e.touches[0].clientX;
+      startY = e.touches[0].clientY;
+      lastY = startY;
+    }
+  };
+
+  const onTouchMove = (e: TouchEvent) => {
+    if (e.touches.length !== 1 || !e.cancelable) return;
+    const targetEl = resolveElement(e.target);
+    if (
+      targetEl?.closest(
+        "input, textarea, select, [contenteditable='true'], [data-allow-touch-move='true'], .touch-none"
+      )
+    ) {
+      return;
+    }
+
+    const currentX = e.touches[0].clientX;
+    const currentY = e.touches[0].clientY;
+    const totalDx = Math.abs(currentX - startX);
+    const totalDy = Math.abs(currentY - startY);
+    const deltaY = currentY - lastY;
+    lastY = currentY;
+
+    // Izinkan geser horizontal murni pada tabel atau rumus lebar
+    if (totalDx > totalDy && findScrollableX(e.target)) {
+      return;
+    }
+
+    const scroller = findScrollableY(e.target);
+    if (!scroller) {
+      e.preventDefault();
+      return;
+    }
+
+    const maxScroll = scroller.scrollHeight - scroller.clientHeight;
+    if (maxScroll <= 1) {
+      e.preventDefault();
+      return;
+    }
+
+    if (deltaY > 0 && scroller.scrollTop <= 0) {
+      e.preventDefault();
+      return;
+    }
+    if (deltaY < 0 && scroller.scrollTop >= maxScroll - 1) {
+      e.preventDefault();
+    }
+  };
+
+  window.scrollTo(0, 0);
+  window.addEventListener("scroll", resetWindowScroll, { passive: true });
+  document.addEventListener("focusout", onFocusOut, { passive: true });
+  document.addEventListener("touchstart", onTouchStart, { passive: true });
+  document.addEventListener("touchmove", onTouchMove, { passive: false });
+
+  releaseViewportLockImpl = () => {
+    if (focusResetTimer) clearTimeout(focusResetTimer);
+    window.removeEventListener("scroll", resetWindowScroll);
+    document.removeEventListener("focusout", onFocusOut);
+    document.removeEventListener("touchstart", onTouchStart);
+    document.removeEventListener("touchmove", onTouchMove);
+
     html.style.overflow = prev.htmlOverflow;
     html.style.height = prev.htmlHeight;
     html.style.overscrollBehavior = prev.htmlOverscroll;
     body.style.overflow = prev.bodyOverflow;
-    body.style.position = prev.bodyPosition;
-    body.style.inset = prev.bodyInset;
-    body.style.width = prev.bodyWidth;
     body.style.height = prev.bodyHeight;
+    body.style.margin = prev.bodyMargin;
     body.style.overscrollBehavior = prev.bodyOverscroll;
     if (root) {
       root.style.height = prev.rootHeight;
       root.style.overflow = prev.rootOverflow;
+    }
+  };
+
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    activeViewportLocks = Math.max(0, activeViewportLocks - 1);
+    if (activeViewportLocks === 0 && releaseViewportLockImpl) {
+      releaseViewportLockImpl();
+      releaseViewportLockImpl = null;
     }
   };
 }
