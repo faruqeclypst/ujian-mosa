@@ -8,7 +8,14 @@ import {
   TooltipTrigger,
   TooltipContent
 } from "../../../../components/ui/tooltip";
-import { BookOpen, Search, Edit, Trash, FileSpreadsheet, Image } from "lucide-react";
+import {
+  DropdownMenu,
+  DropdownMenuTrigger,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator
+} from "../../../../components/ui/dropdown-menu";
+import { BookOpen, Search, Edit, Trash, FileSpreadsheet, Image, MoreHorizontal } from "lucide-react";
 import { QuestionData, QUESTION_TYPE_BADGE, QUESTION_TYPE_LABELS } from "../types";
 import { QuestionDetailsView } from "./QuestionDetailsView";
 
@@ -45,7 +52,7 @@ export function getQuestionColumns({
               className={cn(
                 "h-6 min-w-6 px-1.5 rounded-md font-mono text-xs font-bold flex items-center justify-center transition-all",
                 isInspected
-                  ? "bg-emerald-500 text-white shadow-[0_0_10px_rgba(16,185,129,0.6)] scale-105"
+                  ? "bg-emerald-600 text-white"
                   : "text-neutral-400 dark:text-neutral-500 group-hover:text-neutral-800 dark:group-hover:text-neutral-200"
               )}
             >
@@ -192,52 +199,106 @@ export function getQuestionColumns({
     {
       key: "actions",
       header: "Aksi",
-      width: "100px",
       overflow: "visible",
-      className: "w-[100px] text-right shrink-0 !px-2 overflow-visible",
-      headerClassName: "w-[100px] text-right shrink-0 !px-2",
+      className: "w-12 sm:w-[108px] text-center sm:text-right shrink-0 !px-2 overflow-visible",
+      headerClassName: "w-12 sm:w-[108px] text-center sm:text-right shrink-0 !px-2",
       align: "right",
       render: (item) => {
         const idx = questions.findIndex(q => q.id === item.id);
+        const targetIndex = idx >= 0 ? idx : 0;
         return (
-          <div className="flex justify-end items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
-            {/* Quick Action: Pratinjau */}
-            <button
-              type="button"
-              className="h-7 w-7 rounded-md flex items-center justify-center bg-white dark:bg-neutral-850 border border-neutral-200 dark:border-neutral-800 text-neutral-600 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 hover:text-neutral-900 dark:hover:text-white transition-colors shadow-2xs cursor-pointer shrink-0"
-              onClick={(e) => {
-                e.stopPropagation();
-                onPreview(item, idx >= 0 ? idx : 0);
-              }}
-              title="Pratinjau Soal"
-              aria-label="Pratinjau Soal"
-            >
-              <Search className="h-3.5 w-3.5" />
-            </button>
+          <div onClick={(e) => e.stopPropagation()}>
+            {/* Mobile (<640px): 1 tombol dropdown aksi agar tabel tetap lapang & rapi */}
+            <div className="flex sm:hidden justify-center items-center">
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <button
+                    type="button"
+                    className="h-7 w-7 rounded-md flex items-center justify-center bg-white dark:bg-neutral-850 border border-neutral-200 dark:border-neutral-800 text-neutral-600 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 hover:text-neutral-900 dark:hover:text-white transition-colors shadow-2xs cursor-pointer shrink-0"
+                    title="Menu Aksi Soal"
+                    aria-label="Menu Aksi Soal"
+                  >
+                    <MoreHorizontal className="h-4 w-4" />
+                  </button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent
+                  align="end"
+                  className="w-40 p-1 rounded-xl shadow-lg border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 z-[100]"
+                >
+                  <DropdownMenuItem
+                    onClick={() => onPreview(item, targetIndex)}
+                    className="text-xs font-medium cursor-pointer flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-neutral-700 dark:text-neutral-200 focus:bg-neutral-100 dark:focus:bg-neutral-800"
+                  >
+                    <Search className="h-3.5 w-3.5 text-neutral-500 dark:text-neutral-400 shrink-0" />
+                    <span>Pratinjau Soal</span>
+                  </DropdownMenuItem>
+                  {canEdit && (
+                    <DropdownMenuItem
+                      onClick={() => onEdit(item)}
+                      className="text-xs font-medium cursor-pointer flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-neutral-700 dark:text-neutral-200 focus:bg-neutral-100 dark:focus:bg-neutral-800"
+                    >
+                      <Edit className="h-3.5 w-3.5 text-neutral-500 dark:text-neutral-400 shrink-0" />
+                      <span>Edit Soal</span>
+                    </DropdownMenuItem>
+                  )}
+                  {canEdit && (
+                    <>
+                      <DropdownMenuSeparator className="my-1 bg-neutral-100 dark:bg-neutral-800" />
+                      <DropdownMenuItem
+                        onClick={() => onDelete(item)}
+                        className="text-xs font-medium cursor-pointer flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-rose-600 dark:text-rose-400 focus:bg-rose-50 dark:focus:bg-rose-950/40 focus:text-rose-600 dark:focus:text-rose-400"
+                      >
+                        <Trash className="h-3.5 w-3.5 shrink-0" />
+                        <span>Hapus Soal</span>
+                      </DropdownMenuItem>
+                    </>
+                  )}
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </div>
 
-            {/* Quick Action: Edit */}
-            {canEdit && (
+            {/* Desktop (>=640px): 3 tombol aksi cepat */}
+            <div className="hidden sm:flex justify-end items-center gap-1 shrink-0">
+              {/* Quick Action: Pratinjau */}
               <button
                 type="button"
                 className="h-7 w-7 rounded-md flex items-center justify-center bg-white dark:bg-neutral-850 border border-neutral-200 dark:border-neutral-800 text-neutral-600 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 hover:text-neutral-900 dark:hover:text-white transition-colors shadow-2xs cursor-pointer shrink-0"
-                onClick={() => onEdit(item)}
-                title="Edit Soal"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onPreview(item, targetIndex);
+                }}
+                title="Pratinjau Soal"
+                aria-label="Pratinjau Soal"
               >
-                <Edit className="h-3.5 w-3.5" />
+                <Search className="h-3.5 w-3.5" />
               </button>
-            )}
 
-            {/* Quick Action: Hapus */}
-            {canEdit && (
-              <button
-                type="button"
-                className="h-7 w-7 rounded-md flex items-center justify-center bg-white dark:bg-neutral-850 border border-neutral-200 dark:border-neutral-800 text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 hover:text-rose-600 dark:hover:text-rose-400 hover:border-rose-200 dark:hover:border-rose-800 transition-colors shadow-2xs cursor-pointer shrink-0"
-                onClick={() => onDelete(item)}
-                title="Hapus Soal"
-              >
-                <Trash className="h-3.5 w-3.5" />
-              </button>
-            )}
+              {/* Quick Action: Edit */}
+              {canEdit && (
+                <button
+                  type="button"
+                  className="h-7 w-7 rounded-md flex items-center justify-center bg-white dark:bg-neutral-850 border border-neutral-200 dark:border-neutral-800 text-neutral-600 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 hover:text-neutral-900 dark:hover:text-white transition-colors shadow-2xs cursor-pointer shrink-0"
+                  onClick={() => onEdit(item)}
+                  title="Edit Soal"
+                  aria-label="Edit Soal"
+                >
+                  <Edit className="h-3.5 w-3.5" />
+                </button>
+              )}
+
+              {/* Quick Action: Hapus */}
+              {canEdit && (
+                <button
+                  type="button"
+                  className="h-7 w-7 rounded-md flex items-center justify-center bg-white dark:bg-neutral-850 border border-neutral-200 dark:border-neutral-800 text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 hover:text-rose-600 dark:hover:text-rose-400 hover:border-rose-200 dark:hover:border-rose-800 transition-colors shadow-2xs cursor-pointer shrink-0"
+                  onClick={() => onDelete(item)}
+                  title="Hapus Soal"
+                  aria-label="Hapus Soal"
+                >
+                  <Trash className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
           </div>
         );
       }

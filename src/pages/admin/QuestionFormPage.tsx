@@ -43,6 +43,7 @@ import { SharedGalleryModal } from "../../components/dialogs/SharedGalleryModal"
 import { EquationStudioModal } from "../../components/dialogs/EquationStudioModal";
 import { AIChatQuestionDrawer } from "../../components/dialogs/AIChatQuestionDrawer";
 import { insertImageIntoQuestionText } from "../../lib/imageSearch";
+import { normalizeBenarSalahItem } from "../../lib/benarSalahNormalizer";
 import { Select } from "../../components/ui/select";
 import ReactQuill from "react-quill";
 import Quill, {
@@ -588,12 +589,21 @@ const QuestionFormPage = () => {
 
   const handleApplyAIQuestions = (generated: any[]) => {
     if (!generated || generated.length === 0) return;
-    const q = generated[0];
+    const q = normalizeBenarSalahItem(generated[0]);
     setFormValues((prev) => ({
       ...prev,
       text: q.text || prev.text,
       type: (q.type as QuestionType) || prev.type,
       choices: q.choices || prev.choices,
+      statements: q.type === "benar_salah" && Array.isArray(q.statements) && q.statements.length > 0
+        ? q.statements.map((s: any, idx: number) => ({
+            id: String(s.id || idx + 1),
+            text: String(s.text || ""),
+            answer: String(s.answer || "benar").toLowerCase() === "salah" ? "salah" : "benar"
+          }))
+        : prev.statements,
+      pairs: Array.isArray(q.pairs) && q.pairs.length > 0 ? q.pairs : prev.pairs,
+      items: Array.isArray(q.items) && q.items.length > 0 ? q.items : prev.items,
       answerKey: q.answerKey || q.correctKey || prev.answerKey,
       groupId: q.groupId || prev.groupId,
       groupText: q.groupText || prev.groupText,
@@ -1910,13 +1920,13 @@ const QuestionFormPage = () => {
     <div className="w-full min-h-screen bg-neutral-50/50 dark:bg-[#0c0d0e] text-neutral-900 dark:text-neutral-100 font-sans pb-32">
       <div className="max-w-[1520px] mx-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-6 space-y-6">
         {/* ── Top Bar: Back, Breadcrumbs, Title, Metadata Pills, Top Actions ── */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-neutral-200 dark:border-neutral-800 relative z-30">
-          <div className="flex items-start sm:items-center gap-3 min-w-0 flex-1">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3.5 lg:gap-4 pb-4 border-b border-neutral-200 dark:border-neutral-800 relative z-30">
+          <div className="grid grid-cols-[auto_1fr] items-center gap-x-2.5 gap-y-2.5 sm:gap-x-3.5 sm:gap-y-1 min-w-0 flex-1">
             <Button
               type="button"
               variant="ghost"
               size="icon"
-              className="h-9 w-9 shrink-0 rounded-lg text-neutral-500 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-neutral-100 border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 shadow-2xs cursor-pointer"
+              className="col-start-1 row-start-1 sm:row-span-2 sm:self-center h-9 w-9 shrink-0 rounded-lg text-neutral-500 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-neutral-100 border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 shadow-2xs cursor-pointer"
               onClick={() => {
                 if (examId) sessionStorage.setItem("activeQuestionsExamId", examId);
                 navigate("/admin/bank-soal/questions");
@@ -1927,42 +1937,42 @@ const QuestionFormPage = () => {
               <ArrowLeft className="h-4 w-4" />
             </Button>
 
-            <div className="min-w-0 space-y-1">
-              {/* Breadcrumbs Row */}
-              <nav aria-label="Breadcrumb" className="flex items-center gap-1.5 text-xs text-neutral-500 dark:text-neutral-400 overflow-x-auto no-scrollbar">
-                <button
-                  type="button"
-                  onClick={() => navigate("/admin/bank-soal")}
-                  className="hover:text-neutral-800 dark:hover:text-neutral-200 font-medium transition-colors shrink-0 cursor-pointer"
-                >
-                  Bank Soal
-                </button>
-                <ChevronRight className="w-3.5 h-3.5 text-neutral-400 shrink-0" />
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (examId) sessionStorage.setItem("activeQuestionsExamId", examId);
-                    navigate("/admin/bank-soal/questions");
-                  }}
-                  className="hover:text-neutral-800 dark:hover:text-neutral-200 font-medium transition-colors truncate max-w-[200px] sm:max-w-xs shrink-0 cursor-pointer"
-                  title={exam?.title || "Daftar Soal"}
-                >
-                  {exam?.title || "Daftar Soal"}
-                </button>
-                <ChevronRight className="w-3.5 h-3.5 text-neutral-400 shrink-0" />
-                <span className="font-semibold text-neutral-800 dark:text-neutral-200 shrink-0">
-                  {dialogMode === "edit" ? "Edit Butir Soal" : "Tambah Butir Soal"}
-                </span>
-              </nav>
+            {/* Breadcrumbs Row */}
+            <nav aria-label="Breadcrumb" className="col-start-2 row-start-1 flex items-center gap-1.5 text-xs text-neutral-500 dark:text-neutral-400 min-w-0 overflow-hidden">
+              <button
+                type="button"
+                onClick={() => navigate("/admin/bank-soal")}
+                className="hover:text-neutral-800 dark:hover:text-neutral-200 font-medium transition-colors shrink-0 cursor-pointer"
+              >
+                Bank Soal
+              </button>
+              <ChevronRight className="w-3.5 h-3.5 text-neutral-400 shrink-0" />
+              <button
+                type="button"
+                onClick={() => {
+                  if (examId) sessionStorage.setItem("activeQuestionsExamId", examId);
+                  navigate("/admin/bank-soal/questions");
+                }}
+                className="hover:text-neutral-800 dark:hover:text-neutral-200 font-medium transition-colors truncate min-w-0 cursor-pointer text-left"
+                title={exam?.title || "Daftar Soal"}
+              >
+                {exam?.title || "Daftar Soal"}
+              </button>
+              <ChevronRight className="hidden sm:inline w-3.5 h-3.5 text-neutral-400 shrink-0" />
+              <span className="hidden sm:inline font-semibold text-neutral-800 dark:text-neutral-200 shrink-0">
+                {dialogMode === "edit" ? "Edit Butir Soal" : "Tambah Butir Soal"}
+              </span>
+            </nav>
 
-              {/* Title + Badges */}
+            {/* Title + Badges + Meta */}
+            <div className="col-span-2 row-start-2 sm:col-span-1 sm:col-start-2 min-w-0 space-y-1">
               <div className="flex flex-wrap items-center gap-2">
-                <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-neutral-900 dark:text-neutral-100 truncate">
+                <h1 className="text-lg sm:text-xl font-bold tracking-tight text-neutral-900 dark:text-neutral-100">
                   {dialogMode === "edit" ? "Edit Butir Soal" : "Tambah Butir Soal"}
                 </h1>
 
                 {/* Mode & Number Badge */}
-                <span className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-bold border transition-colors ${dialogMode === "edit"
+                <span className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-bold border transition-colors shrink-0 ${dialogMode === "edit"
                   ? "bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800/50"
                   : "bg-indigo-50 text-indigo-700 border-indigo-200 dark:bg-indigo-950/40 dark:text-indigo-300 dark:border-indigo-800/50"
                   }`}>
@@ -1972,38 +1982,43 @@ const QuestionFormPage = () => {
 
                 {/* Dynamic Question Type Pill */}
                 {QUESTION_TYPE_LABELS[formValues.type] && (
-                  <span className="hidden sm:inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md text-xs font-semibold bg-neutral-100 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-200 border border-neutral-200/80 dark:border-neutral-700/80">
-                    <Layers className="w-3.5 h-3.5 text-indigo-500 dark:text-indigo-400" />
+                  <span className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold bg-neutral-100 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-200 border border-neutral-200/80 dark:border-neutral-700/80 shrink-0">
+                    <Layers className="w-3 h-3 text-indigo-500 dark:text-indigo-400" />
                     {QUESTION_TYPE_LABELS[formValues.type]}
                   </span>
                 )}
-
-                {exam?.subject && (
-                  <span className="hidden md:inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-medium bg-neutral-100 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300 border border-neutral-200 dark:border-neutral-700">
-                    <BookOpen className="w-3.5 h-3.5 text-neutral-400 shrink-0" />
-                    <span className="truncate max-w-[160px]">{exam.subject}</span>
-                  </span>
-                )}
-
-                {exam?.teacherName && (
-                  <span className="hidden lg:inline-flex items-center gap-1 text-xs text-neutral-500">
-                    <User className="w-3.5 h-3.5 shrink-0" />
-                    <span className="truncate max-w-[140px]">{exam.teacherName}</span>
-                  </span>
-                )}
-
-                {questions.length > 0 && (
-                  <span className="hidden xl:inline-flex items-center gap-1 text-xs text-neutral-400">
-                    <Hash className="w-3 h-3 shrink-0" />
-                    Total {questions.length} soal
-                  </span>
-                )}
               </div>
+
+              {(exam?.subject || exam?.teacherName || questions.length > 0) && (
+                <div className="flex items-center gap-1.5 text-xs text-neutral-500 dark:text-neutral-400 flex-wrap min-w-0">
+                  {exam?.subject && (
+                    <span className="font-medium text-neutral-800 dark:text-neutral-200 shrink-0">
+                      {exam.subject}
+                    </span>
+                  )}
+                  {exam?.subject && exam?.teacherName && (
+                    <span className="text-neutral-300 dark:text-neutral-600 shrink-0">•</span>
+                  )}
+                  {exam?.teacherName && (
+                    <span className="text-neutral-600 dark:text-neutral-400 truncate max-w-full">
+                      {exam.teacherName}
+                    </span>
+                  )}
+                  {(exam?.subject || exam?.teacherName) && questions.length > 0 && (
+                    <span className="hidden sm:inline text-neutral-300 dark:text-neutral-600 shrink-0">•</span>
+                  )}
+                  {questions.length > 0 && (
+                    <span className="hidden sm:inline font-mono text-[11px] text-neutral-400 shrink-0">
+                      Total {questions.length} soal
+                    </span>
+                  )}
+                </div>
+              )}
             </div>
           </div>
 
           {/* Right: Actions Toolbar */}
-          <div className="flex items-center gap-2 self-end sm:self-center shrink-0">
+          <div className="grid grid-cols-2 sm:flex sm:flex-wrap lg:flex-nowrap items-center sm:justify-end gap-2 w-full lg:w-auto shrink-0">
             {/* ASISTEN AI CHAT BUTTON - Tersedia untuk SEMUA Guru & Admin */}
             {(role === "admin" || role === "teacher") && (
               <NeonButton
@@ -2011,7 +2026,7 @@ const QuestionFormPage = () => {
                 color="brand"
                 size="sm"
                 onClick={() => setIsAIChatDrawerOpen(true)}
-                className="h-9 gap-1.5"
+                className="w-full sm:w-auto h-9 sm:h-8 gap-1.5 justify-center"
                 title="Buka Asisten Chat AI untuk membuat atau memperbaiki butir soal"
               >
                 <Sparkles className="w-3.5 h-3.5" />
@@ -2023,14 +2038,14 @@ const QuestionFormPage = () => {
             <button
               type="button"
               onClick={() => setShowPreview(!showPreview)}
-              className={`inline-flex items-center gap-1.5 h-9 px-3 text-xs font-semibold rounded-lg border transition-all shadow-2xs active:scale-95 cursor-pointer ${showPreview
+              className={`w-full sm:w-auto inline-flex items-center justify-center gap-1.5 h-9 sm:h-8 px-3 text-xs font-semibold rounded-lg border transition-all shadow-2xs active:scale-95 cursor-pointer whitespace-nowrap ${(role !== "admin" && role !== "teacher") ? "col-span-2" : ""} ${showPreview
                 ? "bg-indigo-600 text-white border-indigo-600 shadow-indigo-500/20"
                 : "bg-white dark:bg-neutral-900 text-neutral-700 dark:text-neutral-300 border-neutral-200 dark:border-neutral-800 hover:bg-neutral-100 dark:hover:bg-neutral-800"
                 }`}
               title={showPreview ? "Matikan pratinjau tampilan ujian siswa" : "Aktifkan pratinjau tampilan ujian siswa"}
               aria-pressed={showPreview}
             >
-              {showPreview ? <Eye className="w-4 h-4" /> : <EyeOff className="w-4 h-4 text-neutral-400" />}
+              {showPreview ? <Eye className="w-4 h-4 shrink-0" /> : <EyeOff className="w-4 h-4 text-neutral-400 shrink-0" />}
               <span>{showPreview ? "Pratinjau: ON" : "Pratinjau: OFF"}</span>
             </button>
 
@@ -2042,7 +2057,7 @@ const QuestionFormPage = () => {
                 if (examId) sessionStorage.setItem("activeQuestionsExamId", examId);
                 navigate("/admin/bank-soal/questions");
               }}
-              className="h-9 px-3.5 rounded-lg text-xs font-semibold border-neutral-200 dark:border-neutral-800 text-neutral-600 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 cursor-pointer"
+              className="w-full sm:w-auto h-9 sm:h-8 px-3.5 rounded-lg text-xs font-semibold border-neutral-200 dark:border-neutral-800 text-neutral-600 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 cursor-pointer"
             >
               Batal
             </Button>
@@ -2052,7 +2067,7 @@ const QuestionFormPage = () => {
               size="sm"
               onClick={(e) => handleSubmit(e, false)}
               disabled={isSavingQuestion}
-              className="h-9 px-4 rounded-lg text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 active:scale-95 disabled:opacity-60 disabled:cursor-not-allowed shadow-2xs shadow-indigo-500/20 cursor-pointer"
+              className="w-full sm:w-auto h-9 sm:h-8 px-4 rounded-lg text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 active:scale-95 disabled:opacity-60 disabled:cursor-not-allowed shadow-2xs shadow-indigo-500/20 cursor-pointer"
               title="Simpan butir soal"
             >
               {isSavingQuestion ? (

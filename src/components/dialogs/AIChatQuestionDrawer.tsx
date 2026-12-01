@@ -36,6 +36,10 @@ import {
   type AIGeneratedQuestion,
   type AIChatMessage
 } from "../../lib/ai";
+import {
+  DEFAULT_BENAR_SALAH_PROMPT_TEXT,
+  normalizeBenarSalahItem
+} from "../../lib/benarSalahNormalizer";
 import { overlayTransition } from "../../lib/motion";
 import { SharedGalleryModal } from "./SharedGalleryModal";
 import { compressImage } from "../../lib/imageCompression";
@@ -389,6 +393,22 @@ export const AIChatQuestionDrawer: React.FC<AIChatQuestionDrawerProps> = ({
   }, [isLoading]);
 
   // Chat Messages State
+  const normalizeLoadedMessages = (rawMsgs: AIChatMessage[]): AIChatMessage[] =>
+    rawMsgs.map(m =>
+      Array.isArray(m.questions) && m.questions.length > 0
+        ? { ...m, questions: m.questions.map(q => normalizeBenarSalahItem(q)) }
+        : m
+    );
+
+  const normalizeLoadedDrafts = (rawDrafts: DraftQuestionItem[]): DraftQuestionItem[] =>
+    rawDrafts.map(d => {
+      const n = normalizeBenarSalahItem(d);
+      return {
+        ...n,
+        choices: n.type === "benar_salah" ? {} : (n.choices || {})
+      };
+    });
+
   const [messages, setMessages] = useState<AIChatMessage[]>(() => {
     if (typeof window === "undefined") return [];
     try {
@@ -396,7 +416,7 @@ export const AIChatQuestionDrawer: React.FC<AIChatQuestionDrawerProps> = ({
       const saved = localStorage.getItem(key);
       if (saved) {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) return parsed;
+        if (Array.isArray(parsed)) return normalizeLoadedMessages(parsed);
       }
     } catch (e) {
       console.warn("[AIChatDrawer] Gagal membaca riwayat chat:", e);
@@ -412,7 +432,7 @@ export const AIChatQuestionDrawer: React.FC<AIChatQuestionDrawerProps> = ({
       const saved = localStorage.getItem(key);
       if (saved) {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) return parsed;
+        if (Array.isArray(parsed)) return normalizeLoadedDrafts(parsed);
       }
     } catch (e) {
       console.warn("[AIChatDrawer] Gagal membaca draft review:", e);
@@ -444,8 +464,9 @@ export const AIChatQuestionDrawer: React.FC<AIChatQuestionDrawerProps> = ({
       if (saved) {
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed)) {
-          setMessages(parsed);
-          const latestWithQ = [...parsed].reverse().find(m => m.questions && m.questions.length > 0);
+          const normalizedMsgs = normalizeLoadedMessages(parsed);
+          setMessages(normalizedMsgs);
+          const latestWithQ = [...normalizedMsgs].reverse().find(m => m.questions && m.questions.length > 0);
           if (latestWithQ) {
             setExpandedCards(prev => ({ ...prev, [latestWithQ.id]: true }));
           }
@@ -642,12 +663,13 @@ export const AIChatQuestionDrawer: React.FC<AIChatQuestionDrawerProps> = ({
 
   // Helper: Konversi butir soal hasil generate AI ke format draf editor
   const buildDraftItemsFromGenerated = (questions: AIGeneratedQuestion[]): DraftQuestionItem[] => {
-    return questions.map((q, idx) => {
+    return questions.map((rawQuestion, idx) => {
+      const q = normalizeBenarSalahItem(rawQuestion);
       const qType = q.type || "pilihan_ganda";
       const choicesObj: Record<string, { text: string; isCorrect: boolean }> = {};
       let correctKey = (q.answerKey || "").toLowerCase();
 
-      if (q.choices) {
+      if (q.choices && qType !== "benar_salah") {
         if (Array.isArray(q.choices)) {
           q.choices.forEach((c: any, i: number) => {
             const letter = String.fromCharCode(97 + i);
@@ -749,10 +771,11 @@ export const AIChatQuestionDrawer: React.FC<AIChatQuestionDrawerProps> = ({
           ] : []);
 
       if (qType === "benar_salah" && statements.length === 0) {
-        if (!choicesObj["a"] && !choicesObj["b"]) {
-          choicesObj["a"] = { text: "Benar", isCorrect: correctKey !== "b" };
-          choicesObj["b"] = { text: "Salah", isCorrect: correctKey === "b" };
-          if (!correctKey) correctKey = "a";
+        statements = [
+          { id: "1", text: cleanText || "Pernyataan 1", answer: correctKey === "b" || correctKey === "salah" ? "salah" : "benar" }
+        ];
+        if (cleanText) {
+          cleanText = DEFAULT_BENAR_SALAH_PROMPT_TEXT;
         }
       }
 
@@ -984,13 +1007,26 @@ export const AIChatQuestionDrawer: React.FC<AIChatQuestionDrawerProps> = ({
       let correctKey = q.correctKey || "a";
 
       if (newType === "benar_salah") {
-        if (!statements || statements.length === 0) {
-          choices = {
-            a: { text: "Benar", isCorrect: true },
-            b: { text: "Salah", isCorrect: false }
-          };
-          correctKey = "a";
-        }
+        const converted = normalizeBenarSalahItem({
+          ...q,
+          type: "benar_salah",
+          text: cleanText,
+          choices,
+          statements,
+          correctKey
+        });
+        statements = converted.statements && converted.statements.length > 0
+          ? converted.statements
+          : [
+              { id: "1", text: cleanText || "", answer: "benar" },
+              { id: "2", text: "", answer: "salah" },
+              { id: "3", text: "", answer: "benar" }
+            ];
+        cleanText = converted.statements && converted.statements.length > 0 && converted.text
+          ? converted.text
+          : (cleanText || DEFAULT_BENAR_SALAH_PROMPT_TEXT);
+        choices = {};
+        correctKey = statements.map(s => `${s.id}:${s.answer || "benar"}`).join(",");
       } else if (newType === "pilihan_ganda" || newType === "pilihan_ganda_kompleks") {
         if (!choices || Object.keys(choices).length < 2) {
           choices = {
@@ -1132,13 +1168,19 @@ export const AIChatQuestionDrawer: React.FC<AIChatQuestionDrawerProps> = ({
   const convertToStatementMatrix = (qIndex: number) => {
     setDraftQuestions(prev => {
       const copy = [...prev];
-      copy[qIndex] = {
+      const converted = normalizeBenarSalahItem({
         ...copy[qIndex],
-        statements: [
-          { id: "1", text: copy[qIndex].text ? "Pernyataan relevan 1" : "Pernyataan 1", answer: "benar" },
-          { id: "2", text: "Pernyataan relevan 2", answer: "salah" },
-          { id: "3", text: "Pernyataan relevan 3", answer: "benar" }
-        ],
+        type: "benar_salah"
+      });
+      copy[qIndex] = {
+        ...converted,
+        statements: converted.statements && converted.statements.length > 0
+          ? converted.statements
+          : [
+              { id: "1", text: copy[qIndex].text || "", answer: "benar" },
+              { id: "2", text: "", answer: "salah" },
+              { id: "3", text: "", answer: "benar" }
+            ],
         choices: {}
       };
       return copy;
@@ -1210,7 +1252,15 @@ export const AIChatQuestionDrawer: React.FC<AIChatQuestionDrawerProps> = ({
       return;
     }
 
-    const validDrafts = draftQuestions.filter(q => q.text.trim() !== "");
+    const validDrafts = draftQuestions
+      .map(d => {
+        const normalized = normalizeBenarSalahItem(d);
+        if (normalized.type === "benar_salah" && !normalized.text?.trim() && normalized.statements?.some((s: any) => s.text?.trim())) {
+          return { ...normalized, text: DEFAULT_BENAR_SALAH_PROMPT_TEXT };
+        }
+        return normalized;
+      })
+      .filter(q => q.text.trim() !== "");
     if (validDrafts.length === 0) {
       addToast({
         type: "warning",
@@ -1234,13 +1284,27 @@ export const AIChatQuestionDrawer: React.FC<AIChatQuestionDrawerProps> = ({
         let optionsToSave: any = {};
         let correctAnswer = q.correctKey || "";
 
-        if ((qType === "benar_salah" || (qType as any) === "true_false") && q.statements && q.statements.length > 0) {
-          optionsToSave = { statements: q.statements };
-          correctAnswer = q.statements.map((s: any) => `${s.id}:${s.answer || "benar"}`).join(",");
-        } else if (qType === "pilihan_ganda" || qType === "pilihan_ganda_kompleks" || qType === "benar_salah") {
+        if (qType === "benar_salah" || (qType as any) === "true_false") {
+          const validStatements = (q.statements || [])
+            .filter((s: any) => String(s?.text || "").trim() !== "")
+            .map((s: any, sIdx: number) => ({
+              id: String(s.id || sIdx + 1),
+              text: String(s.text).trim(),
+              answer: String(s.answer || "benar").toLowerCase() === "salah" ? "salah" : "benar"
+            }));
+          if (validStatements.length > 0) {
+            optionsToSave = { statements: validStatements };
+            correctAnswer = validStatements.map((s: any) => `${s.id}:${s.answer}`).join(",");
+          } else {
+            optionsToSave = {
+              statements: [{ id: "1", text: q.text.trim(), answer: "benar" }]
+            };
+            correctAnswer = "1:benar";
+          }
+        } else if (qType === "pilihan_ganda" || qType === "pilihan_ganda_kompleks") {
           Object.keys(q.choices || {}).forEach(k => {
             const c = q.choices[k];
-            if (!c?.text?.trim() && qType !== "benar_salah") return;
+            if (!c?.text?.trim()) return;
             optionsToSave[k] = {
               text: c.text,
               isCorrect: !!c.isCorrect
@@ -1251,7 +1315,7 @@ export const AIChatQuestionDrawer: React.FC<AIChatQuestionDrawerProps> = ({
               .filter(([_, c]) => c.isCorrect)
               .map(([k]) => k)
               .join(",");
-          } else if (qType === "pilihan_ganda" || qType === "benar_salah") {
+          } else {
             const foundKey = Object.entries(q.choices || {}).find(([_, c]) => c.isCorrect)?.[0];
             correctAnswer = foundKey || q.correctKey || "a";
           }
@@ -1574,12 +1638,15 @@ export const AIChatQuestionDrawer: React.FC<AIChatQuestionDrawerProps> = ({
 
                                         {/* Statements (Benar/Salah) Preview */}
                                         {q.statements && q.statements.length > 0 && (
-                                          <div className="space-y-1 pt-1.5 border-t border-neutral-100 dark:border-neutral-800/60">
-                                            <p className="text-[10px] font-semibold text-neutral-400 uppercase tracking-wider">Pernyataan:</p>
+                                          <div className="space-y-1.5 pt-1.5 border-t border-neutral-100 dark:border-neutral-800/60">
+                                            <p className="text-[10px] font-semibold text-neutral-400 uppercase tracking-wider">Pernyataan (Benar / Salah):</p>
                                             {q.statements.map((st, stIdx) => (
-                                              <div key={st.id || stIdx} className="flex items-center justify-between p-1.5 rounded-lg bg-neutral-50 dark:bg-neutral-800 text-[11px]">
-                                                <span>{st.text}</span>
-                                                <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${st.answer === "benar" ? "bg-emerald-500/10 text-emerald-600" : "bg-rose-500/10 text-rose-600"}`}>
+                                              <div key={st.id || stIdx} className="flex items-start justify-between gap-2 p-2 rounded-lg bg-neutral-50 dark:bg-neutral-800 text-[11px]">
+                                                <div className="flex items-start gap-1.5 min-w-0 flex-1 text-neutral-700 dark:text-neutral-200">
+                                                  <span className="font-bold text-neutral-400 shrink-0">{stIdx + 1}.</span>
+                                                  <MathText content={st.text} disableJustify={true} className="inline !p-0 [&_p]:inline break-words" />
+                                                </div>
+                                                <span className={`text-[10px] font-bold px-2 py-0.5 rounded shrink-0 ${st.answer === "benar" ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300" : "bg-rose-500/15 text-rose-700 dark:text-rose-300"}`}>
                                                   {st.answer === "benar" ? "BENAR" : "SALAH"}
                                                 </span>
                                               </div>
@@ -2108,27 +2175,6 @@ export const AIChatQuestionDrawer: React.FC<AIChatQuestionDrawerProps> = ({
                                     <label className="text-[11px] font-semibold text-neutral-500 dark:text-neutral-400 uppercase tracking-wider">
                                       Daftar Pernyataan (Benar / Salah):
                                     </label>
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        setDraftQuestions(prev => {
-                                          const copy = [...prev];
-                                          copy[idx] = {
-                                            ...copy[idx],
-                                            statements: [],
-                                            choices: {
-                                              a: { text: "Benar", isCorrect: true },
-                                              b: { text: "Salah", isCorrect: false }
-                                            },
-                                            correctKey: "a"
-                                          };
-                                          return copy;
-                                        });
-                                      }}
-                                      className="text-[10px] text-neutral-400 hover:text-neutral-600 dark:hover:text-neutral-300 underline cursor-pointer"
-                                    >
-                                      Ganti ke 2 Opsi Benar/Salah Sederhana
-                                    </button>
                                   </div>
 
                                   <div className="space-y-2">
@@ -2195,14 +2241,14 @@ export const AIChatQuestionDrawer: React.FC<AIChatQuestionDrawerProps> = ({
                                 <div className="space-y-2">
                                   <div className="flex items-center justify-between">
                                     <label className="text-[11px] font-semibold text-neutral-500 dark:text-neutral-400 uppercase tracking-wider">
-                                      Kunci Jawaban Benar / Salah:
+                                      Pernyataan Benar / Salah belum terbentuk:
                                     </label>
                                     <button
                                       type="button"
                                       onClick={() => convertToStatementMatrix(idx)}
-                                      className="text-[10px] text-emerald-600 dark:text-emerald-400 hover:underline cursor-pointer"
+                                      className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 hover:underline cursor-pointer"
                                     >
-                                      + Ubah ke Tabel Pernyataan Multi-Baris
+                                      + Ubah ke Tabel Pernyataan Benar/Salah
                                     </button>
                                   </div>
 

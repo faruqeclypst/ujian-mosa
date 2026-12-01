@@ -4,11 +4,12 @@ import { useQuestionAI } from "./questions/hooks/useQuestionAI";
 import { localizeImage as localizeImageHelper, localizeInlineImages as localizeInlineImagesHelper } from "./questions/utils/imageLocalizer";
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { useParams, useNavigate, Link } from "react-router-dom";
-import { ArrowLeft, Plus, Edit, Trash, Check, Copy, Image, ChevronDown, FileText, Download, Eye, EyeOff, FolderOpen, Sparkles, Wand2, RefreshCw, BookOpen, Loader2, FileSpreadsheet, Search, X, Bookmark, Forward, Function, CheckCircle2, Menu, Maximize2, HelpCircle, FileJson, GripVertical, ChevronLeft, ChevronRight, Database, Globe, Key, Layers, Target, Info, MoreHorizontal, Filter, RotateCw, Users, Share2, Lock } from "lucide-react";
+import { ArrowLeft, Plus, Edit, Trash, Check, Copy, Image, ChevronDown, FileText, Download, Upload, Eye, EyeOff, FolderOpen, Sparkles, Wand2, RefreshCw, BookOpen, Loader2, FileSpreadsheet, Search, X, Bookmark, Forward, Function, CheckCircle2, Menu, Maximize2, HelpCircle, FileJson, GripVertical, ChevronLeft, ChevronRight, Database, Globe, Key, Layers, Target, Info, MoreHorizontal, Filter, RotateCw, Users, Share2, Lock, SlidersHorizontal } from "lucide-react";
 import { Reorder } from "framer-motion";
 import { MathText } from "../../components/ui/MathText";
 import { SmartImage } from "../../components/ui/smart-image";
 import { generateQuestionsAI, generateSingleQuestionAI, getTopicSuggestionsAI, parseQuestionsAI, generateFromMaterialAI, generateObjectivesAI, AI_MODELS } from "../../lib/ai";
+import { normalizeBenarSalahItem, DEFAULT_BENAR_SALAH_PROMPT_TEXT } from "../../lib/benarSalahNormalizer";
 import { Button } from "../../components/ui/button";
 import { NeonButton } from "../../components/ui/NeonButton";
 import { NeonBadge, type NeonBadgeVariant } from "../../components/ui/NeonBadge";
@@ -100,7 +101,10 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
   DropdownMenuSeparator,
-  DropdownMenuLabel
+  DropdownMenuLabel,
+  DropdownMenuSub,
+  DropdownMenuSubTrigger,
+  DropdownMenuSubContent,
 } from "../../components/ui/dropdown-menu";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../../components/ui/table";
 import {
@@ -567,7 +571,15 @@ const QuestionsPage = () => {
 
   const handleSaveBatch = async () => {
     if (!pb) return;
-    let validQuestions = batchQuestions.filter(q => q.text.trim() !== "");
+    let validQuestions = batchQuestions
+      .map(q => {
+        const normalized = normalizeBenarSalahItem(q);
+        if (normalized.type === "benar_salah" && !normalized.text?.trim() && normalized.statements?.some((s: any) => s.text?.trim())) {
+          return { ...normalized, text: DEFAULT_BENAR_SALAH_PROMPT_TEXT };
+        }
+        return normalized;
+      })
+      .filter(q => q.text.trim() !== "");
     if (validQuestions.length === 0) {
       showAlert("Gagal", "Tidak ada soal yang diisi teks pertanyaannya.", "danger");
       return;
@@ -581,6 +593,10 @@ const QuestionsPage = () => {
       if (qType === "urutkan" || qType === "drag_drop") return false; // items can be edited in batch modal
       if (qType === "isian_singkat" || qType === "uraian") return false;
       if (qType === "klasifikasi" || qType === "matriks" || qType === "isian_rumpang") return false;
+      if (qType === "benar_salah") {
+        const validSts = (q.statements || []).filter((s: any) => String(s?.text || "").trim() !== "");
+        return validSts.length === 0;
+      }
       if (!q.correctKey) return true;
 
       // For pilihan_ganda_kompleks, correctKey is comma-separated
@@ -653,12 +669,21 @@ const QuestionsPage = () => {
         let optionsToSave: any = {};
         let correctAnswer = q.correctKey || "";
 
-        if (qType === "pilihan_ganda" || qType === "pilihan_ganda_kompleks" || qType === "benar_salah") {
+        if (qType === "benar_salah") {
+          const validStatements = (q.statements || [])
+            .filter((s: any) => String(s?.text || "").trim() !== "")
+            .map((s: any, sIdx: number) => ({
+              id: String(s.id || sIdx + 1),
+              text: String(s.text).trim(),
+              answer: String(s.answer || "benar").toLowerCase() === "salah" ? "salah" : "benar"
+            }));
+          optionsToSave = { statements: validStatements };
+          correctAnswer = validStatements.map((s: any) => `${s.id}:${s.answer}`).join(",");
+        } else if (qType === "pilihan_ganda" || qType === "pilihan_ganda_kompleks") {
           // Choice-based: options = {a: {text, isCorrect}, b: {...}, ...}
           Object.keys(q.choices || {}).forEach((key) => {
             const choiceText = q.choices[key]?.text || "";
-            // Skip empty choices (but keep benar_salah choices even if text seems empty)
-            if (!choiceText.trim() && qType !== "benar_salah") return;
+            if (!choiceText.trim()) return;
             optionsToSave[key] = {
               text: choiceText,
               isCorrect: qType === "pilihan_ganda_kompleks"
@@ -1929,12 +1954,12 @@ const QuestionsPage = () => {
 
       <div className="max-w-[1520px] mx-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-6 space-y-6">
         {/* ── 1. Top Bar: Back, Breadcrumbs, Title, Metadata Pills, Top Actions ── */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-neutral-200 dark:border-neutral-800 relative z-30 overflow-visible">
-          <div className="flex items-start sm:items-center gap-3 min-w-0">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3.5 lg:gap-4 pb-4 border-b border-neutral-200 dark:border-neutral-800 relative z-30 overflow-visible">
+          <div className="grid grid-cols-[auto_1fr] items-center gap-x-2.5 gap-y-2.5 sm:gap-x-3.5 sm:gap-y-1 min-w-0 flex-1">
             <Button
               variant="ghost"
               size="icon"
-              className="h-9 w-9 shrink-0 rounded-lg text-neutral-500 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-neutral-100 border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 shadow-2xs cursor-pointer"
+              className="col-start-1 row-start-1 sm:row-span-2 sm:self-center h-9 w-9 shrink-0 rounded-lg text-neutral-500 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-neutral-100 border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 shadow-2xs cursor-pointer"
               onClick={() => navigate("/admin/bank-soal")}
               title="Kembali ke Bank Soal"
               aria-label="Kembali ke Bank Soal"
@@ -1942,28 +1967,35 @@ const QuestionsPage = () => {
               <ArrowLeft className="h-4 w-4" />
             </Button>
 
-            <div className="min-w-0 space-y-1">
-              {/* Breadcrumb line */}
-              <div className="flex items-center gap-1.5 text-xs text-neutral-500 dark:text-neutral-400 flex-wrap">
-                <Link to="/admin" className="hover:text-neutral-800 dark:hover:text-neutral-200 transition-colors">
-                  Semua Modul
-                </Link>
-                <span>/</span>
-                <span className="text-neutral-700 dark:text-neutral-300 font-medium">
-                  {school?.slug || "modalbangsa"}
-                </span>
-                <span>/</span>
-                <Link to="/admin/bank-soal" className="flex items-center gap-1 hover:text-neutral-800 dark:hover:text-neutral-200 font-medium transition-colors">
-                  <BookOpen className="h-3.5 w-3.5 text-neutral-400" />
-                  <span>bank-soal</span>
-                </Link>
-                <span>/</span>
-                <span className="font-semibold text-neutral-800 dark:text-neutral-200 truncate max-w-[200px]">
-                  {exam?.title || "Daftar Butir Soal"}
-                </span>
-              </div>
+            {/* Breadcrumb line (selalu 1 baris rapi, ringkas di mobile) */}
+            <nav
+              aria-label="Breadcrumb"
+              className="col-start-2 row-start-1 flex items-center gap-1.5 text-xs text-neutral-500 dark:text-neutral-400 min-w-0 overflow-hidden"
+            >
+              <Link to="/admin" className="hidden sm:inline hover:text-neutral-800 dark:hover:text-neutral-200 transition-colors shrink-0">
+                Semua Modul
+              </Link>
+              <span className="hidden sm:inline shrink-0">/</span>
+              <span className="hidden md:inline text-neutral-700 dark:text-neutral-300 font-medium shrink-0">
+                {school?.slug || "modalbangsa"}
+              </span>
+              <span className="hidden md:inline shrink-0">/</span>
+              <Link to="/admin/bank-soal" className="inline-flex items-center gap-1 hover:text-neutral-800 dark:hover:text-neutral-200 font-medium transition-colors shrink-0">
+                <BookOpen className="h-3.5 w-3.5 text-neutral-400 shrink-0" />
+                <span className="sm:hidden">Bank Soal</span>
+                <span className="hidden sm:inline">bank-soal</span>
+              </Link>
+              <span className="shrink-0">/</span>
+              <span
+                className="font-semibold text-neutral-800 dark:text-neutral-200 truncate min-w-0"
+                title={exam?.title || "Daftar Butir Soal"}
+              >
+                {exam?.title || "Daftar Butir Soal"}
+              </span>
+            </nav>
 
-              {/* Title & Primary Type Badge */}
+            {/* Title, Badges & Metadata Subtitle */}
+            <div className="col-span-2 row-start-2 sm:col-span-1 sm:col-start-2 min-w-0 space-y-1">
               <div className="flex items-center gap-2 flex-wrap">
                 <h1 className="text-lg sm:text-xl font-bold tracking-tight text-neutral-900 dark:text-neutral-100">
                   Kelola Butir Soal
@@ -1975,23 +2007,30 @@ const QuestionsPage = () => {
                   </span>
                 )}
 
-                {exam && <AcademicPeriodBadges record={exam} managedGroups={managedExamGroups} compact />}
+                {exam && (
+                  <AcademicPeriodBadges
+                    record={exam}
+                    managedGroups={managedExamGroups}
+                    excludeGroupLabel={exam.examType}
+                    compact
+                  />
+                )}
               </div>
 
-              {/* Clean Subtitle Line: Mapel • Guru • Kepemilikan (Simpel & Rapi) */}
-              <div className="flex items-center gap-1.5 text-xs text-neutral-500 dark:text-neutral-400 flex-wrap">
+              {/* Clean Subtitle Line: Mapel • Guru • Kepemilikan */}
+              <div className="flex items-center gap-1.5 text-xs text-neutral-500 dark:text-neutral-400 flex-wrap min-w-0">
                 {exam?.subject && (
-                  <span className="font-medium text-neutral-800 dark:text-neutral-200">
+                  <span className="font-medium text-neutral-800 dark:text-neutral-200 shrink-0">
                     {exam.subject}
                   </span>
                 )}
 
-                {exam?.subject && (exam?.teacherName || isOwner || isMgmpExam) && (
-                  <span className="text-neutral-300 dark:text-neutral-600">•</span>
+                {exam?.subject && (exam?.teacherName || !isRealOwner || exam?.is_mgmp_shared) && (
+                  <span className="text-neutral-300 dark:text-neutral-600 shrink-0">•</span>
                 )}
 
                 {exam?.teacherName && (
-                  <span className="text-neutral-600 dark:text-neutral-400">
+                  <span className="text-neutral-600 dark:text-neutral-400 truncate max-w-full">
                     {exam.teacherName}
                     {exam.teacherCode && (
                       <span className="text-neutral-400 font-mono text-[11px] ml-1">({exam.teacherCode})</span>
@@ -2002,9 +2041,9 @@ const QuestionsPage = () => {
                 {/* Tampilkan badge HANYA jika soal rekan MGMP, untuk soal sendiri TIDAK perlu badge */}
                 {!isRealOwner && role !== "admin" && (
                   <>
-                    <span className="text-neutral-300 dark:text-neutral-600">•</span>
+                    <span className="text-neutral-300 dark:text-neutral-600 shrink-0">•</span>
                     <span
-                      className="inline-flex items-center gap-1 text-sky-600 dark:text-sky-400 font-medium cursor-help"
+                      className="inline-flex items-center gap-1 text-sky-600 dark:text-sky-400 font-medium cursor-help shrink-0"
                       title={`Soal milik rekan guru MGMP: ${exam?.teacherName || "rekan guru"}`}
                     >
                       <Users className="h-3 w-3" />
@@ -2015,8 +2054,8 @@ const QuestionsPage = () => {
 
                 {exam?.is_mgmp_shared && (
                   <>
-                    <span className="text-neutral-300 dark:text-neutral-600">•</span>
-                    <span className="inline-flex items-center gap-1 text-indigo-600 dark:text-indigo-400 font-medium ml-1">
+                    <span className="text-neutral-300 dark:text-neutral-600 shrink-0">•</span>
+                    <span className="inline-flex items-center gap-1 text-indigo-600 dark:text-indigo-400 font-medium shrink-0">
                       <Share2 className="h-3 w-3" />
                       Kolaborasi Aktif
                     </span>
@@ -2027,7 +2066,7 @@ const QuestionsPage = () => {
           </div>
 
           {/* Action Buttons Top Right */}
-          <div className="flex items-center gap-2 shrink-0 flex-wrap overflow-visible relative z-30">
+          <div className="w-full lg:w-auto flex flex-wrap sm:flex-nowrap items-center sm:justify-end gap-2 shrink-0 overflow-visible relative z-30 [&_[data-dropdown-menu]]:flex-1 sm:[&_[data-dropdown-menu]]:flex-none">
             {/* SALIN KE BANK SOAL SAYA (Khusus Guru yang bukan owner) */}
             {!isRealOwner && role !== "admin" && (
               <NeonButton
@@ -2036,164 +2075,152 @@ const QuestionsPage = () => {
                 size="sm"
                 onClick={handleDuplicateCurrentExam}
                 loading={isDuplicatingExam}
-                className="h-8 gap-1.5 shadow-sm"
+                className="flex-1 sm:flex-none h-9 sm:h-8 gap-1.5 shadow-sm justify-center"
               >
                 <Copy className="h-3.5 w-3.5" />
                 <span>Salin ke Bank Soal Saya</span>
               </NeonButton>
             )}
 
-            {/* OPSI DATA DROPDOWN */}
+            {/* OPSI & KELOLA DATA DROPDOWN (Ringkas dengan submenu samping) */}
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <button
                   type="button"
-                  className="inline-flex items-center gap-1.5 h-8 px-3 text-xs font-semibold bg-white dark:bg-neutral-850 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-neutral-700 dark:text-neutral-200 border border-neutral-200 dark:border-neutral-800 rounded-md shadow-2xs transition-colors cursor-pointer"
+                  className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 h-9 sm:h-8 px-3 text-xs font-semibold bg-white dark:bg-neutral-850 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-neutral-700 dark:text-neutral-200 border border-neutral-200 dark:border-neutral-800 rounded-md shadow-2xs transition-colors cursor-pointer whitespace-nowrap"
                 >
-                  <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                  <SlidersHorizontal className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
                   <span>Opsi Data</span>
-                  <ChevronDown className="h-3 w-3 text-neutral-400" />
+                  <ChevronDown className="h-3 w-3 text-neutral-400 shrink-0" />
                 </button>
               </DropdownMenuTrigger>
-              <DropdownMenuContent align="start" className="w-64 max-w-[calc(100vw-2rem)] p-1.5 rounded-xl shadow-lg border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 z-[100]">
-                <DropdownMenuLabel className="text-[10px] font-bold uppercase tracking-wider text-neutral-400 px-2 py-1">
-                  Ambil & Salin Soal
-                </DropdownMenuLabel>
-                {canEdit && (
-                  <>
-                    <DropdownMenuItem
-                      onClick={handleOpenBankSoalSelector}
-                      className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs font-medium text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800 cursor-pointer"
-                    >
-                      <Database className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
-                      <div className="flex flex-col">
-                        <span className="font-semibold">Pilih dari Bank Soal</span>
-                        <span className="text-[10px] text-neutral-400">Salin dari bank soal sekolah / milik sendiri</span>
-                      </div>
-                    </DropdownMenuItem>
-                    <DropdownMenuItem
-                      onClick={handleOpenWaygroundImporter}
-                      className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs font-medium text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800 cursor-pointer"
-                    >
-                      <Globe className="h-3.5 w-3.5 text-purple-600 dark:text-purple-400" />
-                      <div className="flex flex-col">
-                        <span className="font-semibold">Impor dari Wayground</span>
-                        <span className="text-[10px] text-neutral-400">Ambil dari link Wayground / Quizizz</span>
-                      </div>
-                    </DropdownMenuItem>
-                    <DropdownMenuItem
-                      onClick={() => document.getElementById("unified-import-input")?.click()}
-                      className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs font-medium text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800 cursor-pointer"
-                    >
-                      <Download className="h-3.5 w-3.5 rotate-180 text-blue-600 dark:text-blue-400" />
-                      <div className="flex flex-col">
-                        <span className="font-semibold">Import File Soal</span>
-                        <span className="text-[10px] text-neutral-400">Excel (.xlsx), Word (.docx), JSON</span>
-                      </div>
-                    </DropdownMenuItem>
-                  </>
-                )}
-                {questions.length > 0 && (
-                  <>
-                    <DropdownMenuSeparator className="my-1 border-neutral-100 dark:border-neutral-800" />
-                    <DropdownMenuLabel className="text-[10px] font-bold uppercase tracking-wider text-neutral-400 px-2 py-1">
-                      Export Soal
-                    </DropdownMenuLabel>
-                    <DropdownMenuItem
-                      onClick={handleExportToWord}
-                      className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs font-medium text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800 cursor-pointer"
-                    >
-                      <FileText className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" />
-                      <span>Export ke Word (.docx)</span>
-                    </DropdownMenuItem>
-                    <DropdownMenuItem
-                      onClick={handleExportToJson}
-                      className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs font-medium text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800 cursor-pointer"
-                    >
-                      <FileJson className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
-                      <span>Export ke JSON</span>
-                    </DropdownMenuItem>
-                  </>
-                )}
-                <DropdownMenuSeparator className="my-1 border-neutral-100 dark:border-neutral-800" />
-                <DropdownMenuLabel className="text-[10px] font-bold uppercase tracking-wider text-neutral-400 px-2 py-1">
-                  Template Format
-                </DropdownMenuLabel>
-                <DropdownMenuItem
-                  onClick={() => downloadQuestionTemplate()}
-                  className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs font-medium text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800 cursor-pointer"
-                >
-                  <Download className="h-3.5 w-3.5 text-emerald-600" />
-                  <span>Template Excel Standard</span>
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  onClick={() => window.open("/templates/Template_Soal_Tabel.docx")}
-                  className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs font-medium text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800 cursor-pointer"
-                >
-                  <FileText className="h-3.5 w-3.5 text-blue-600" />
-                  <span>Template Word Tabel & Literasi</span>
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  onClick={() => setIsLiterasiGuideOpen(true)}
-                  className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs font-medium text-sky-700 dark:text-sky-300 hover:bg-sky-50 dark:hover:bg-sky-950/40 cursor-pointer"
-                >
-                  <BookOpen className="h-3.5 w-3.5 text-sky-600" />
-                  <span>Panduan Soal Literasi & AKM</span>
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-
-            {/* LAINNYA DROPDOWN */}
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <button
-                  type="button"
-                  className="inline-flex items-center gap-1.5 h-8 px-3 text-xs font-semibold bg-white dark:bg-neutral-850 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-neutral-700 dark:text-neutral-200 border border-neutral-200 dark:border-neutral-800 rounded-md shadow-2xs transition-colors cursor-pointer"
-                >
-                  <MoreHorizontal className="h-3.5 w-3.5 text-neutral-500" />
-                  <span>Lainnya</span>
-                  <ChevronDown className="h-3 w-3 text-neutral-400" />
-                </button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="start" className="w-56 max-w-[calc(100vw-2rem)] p-1.5 rounded-xl shadow-lg border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 z-[100]">
-                <DropdownMenuLabel className="text-[10px] font-bold uppercase tracking-wider text-neutral-400 px-2 py-1">
-                  Aksi Tambahan
-                </DropdownMenuLabel>
+              <DropdownMenuContent align="end" className="w-60 max-w-[calc(100vw-1.5rem)] p-1.5 rounded-xl shadow-lg border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 z-[100]">
                 {examId && (
                   <DropdownMenuItem
                     onClick={() => navigate(`/admin/simulate/${examId}`)}
-                    className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs font-medium text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800 cursor-pointer"
+                    className="flex items-center gap-2 px-2.5 py-2 sm:py-1.5 rounded-lg text-xs font-medium text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800 cursor-pointer"
                   >
-                    <Eye className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" />
+                    <Eye className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
                     <span>Simulasi Tampilan Siswa</span>
                   </DropdownMenuItem>
                 )}
+
                 {canEdit && (
-                  <>
-                    <DropdownMenuItem
-                      onClick={handleOpenBankSoalSelector}
-                      className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs font-medium text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800 cursor-pointer"
-                    >
-                      <Database className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
-                      <span>Pilih dari Bank Soal</span>
-                    </DropdownMenuItem>
-                    <DropdownMenuItem
-                      onClick={handleOpenWaygroundImporter}
-                      className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs font-medium text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800 cursor-pointer"
-                    >
-                      <Globe className="h-3.5 w-3.5 text-purple-600 dark:text-purple-400" />
-                      <span>Impor dari Wayground</span>
-                    </DropdownMenuItem>
-                  </>
+                  <DropdownMenuSub>
+                    <DropdownMenuSubTrigger>
+                      <Upload className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+                      <span className="font-medium">Import &amp; Sumber Soal</span>
+                    </DropdownMenuSubTrigger>
+                    <DropdownMenuSubContent className="w-60 sm:w-64">
+                      <DropdownMenuItem
+                        onClick={() => document.getElementById("unified-import-input")?.click()}
+                        className="flex items-center gap-2 px-2.5 py-2 sm:py-1.5"
+                      >
+                        <Download className="h-3.5 w-3.5 rotate-180 text-blue-600 dark:text-blue-400 shrink-0" />
+                        <div className="flex flex-col min-w-0">
+                          <span className="font-semibold">Import File Soal</span>
+                          <span className="text-[10px] text-neutral-400">Excel (.xlsx), Word (.docx), JSON</span>
+                        </div>
+                      </DropdownMenuItem>
+                      {(role === "admin" || role === "teacher") && (
+                        <DropdownMenuItem
+                          onClick={() => setIsAIImportOpen(true)}
+                          className="flex items-center gap-2 px-2.5 py-2 sm:py-1.5"
+                        >
+                          <FileText className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                          <div className="flex flex-col min-w-0">
+                            <span className="font-semibold">Smart AI Import PDF</span>
+                            <span className="text-[10px] text-neutral-400">Ekstrak soal otomatis dari PDF</span>
+                          </div>
+                        </DropdownMenuItem>
+                      )}
+                      <DropdownMenuItem
+                        onClick={handleOpenBankSoalSelector}
+                        className="flex items-center gap-2 px-2.5 py-2 sm:py-1.5"
+                      >
+                        <Database className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                        <div className="flex flex-col min-w-0">
+                          <span className="font-semibold">Pilih dari Bank Soal</span>
+                          <span className="text-[10px] text-neutral-400">Salin dari bank soal sekolah</span>
+                        </div>
+                      </DropdownMenuItem>
+                      <DropdownMenuItem
+                        onClick={handleOpenWaygroundImporter}
+                        className="flex items-center gap-2 px-2.5 py-2 sm:py-1.5"
+                      >
+                        <Globe className="h-3.5 w-3.5 text-purple-600 dark:text-purple-400 shrink-0" />
+                        <div className="flex flex-col min-w-0">
+                          <span className="font-semibold">Impor dari Wayground</span>
+                          <span className="text-[10px] text-neutral-400">Ambil dari link / JSON Quizizz</span>
+                        </div>
+                      </DropdownMenuItem>
+                    </DropdownMenuSubContent>
+                  </DropdownMenuSub>
                 )}
+
+                {questions.length > 0 && (
+                  <DropdownMenuSub>
+                    <DropdownMenuSubTrigger>
+                      <Download className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                      <span className="font-medium">Export Soal</span>
+                    </DropdownMenuSubTrigger>
+                    <DropdownMenuSubContent className="w-52 sm:w-56">
+                      <DropdownMenuItem
+                        onClick={handleExportToWord}
+                        className="flex items-center gap-2 px-2.5 py-2 sm:py-1.5"
+                      >
+                        <FileText className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                        <span>Export ke Word (.docx)</span>
+                      </DropdownMenuItem>
+                      <DropdownMenuItem
+                        onClick={handleExportToJson}
+                        className="flex items-center gap-2 px-2.5 py-2 sm:py-1.5"
+                      >
+                        <FileJson className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                        <span>Export ke JSON</span>
+                      </DropdownMenuItem>
+                    </DropdownMenuSubContent>
+                  </DropdownMenuSub>
+                )}
+
+                <DropdownMenuSub>
+                  <DropdownMenuSubTrigger>
+                    <FileSpreadsheet className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
+                    <span className="font-medium">Template &amp; Panduan</span>
+                  </DropdownMenuSubTrigger>
+                  <DropdownMenuSubContent className="w-56 sm:w-60">
+                    <DropdownMenuItem
+                      onClick={() => downloadQuestionTemplate()}
+                      className="flex items-center gap-2 px-2.5 py-2 sm:py-1.5"
+                    >
+                      <Download className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
+                      <span>Template Excel Standard</span>
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      onClick={() => window.open("/templates/Template_Soal_Tabel.docx")}
+                      className="flex items-center gap-2 px-2.5 py-2 sm:py-1.5"
+                    >
+                      <FileText className="h-3.5 w-3.5 text-blue-600 shrink-0" />
+                      <span>Template Word Tabel &amp; Literasi</span>
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      onClick={() => setIsLiterasiGuideOpen(true)}
+                      className="flex items-center gap-2 px-2.5 py-2 sm:py-1.5 text-sky-700 dark:text-sky-300"
+                    >
+                      <BookOpen className="h-3.5 w-3.5 text-sky-600 shrink-0" />
+                      <span>Panduan Soal Literasi &amp; AKM</span>
+                    </DropdownMenuItem>
+                  </DropdownMenuSubContent>
+                </DropdownMenuSub>
+
                 {canEdit && questions.length > 0 && selectedIds.length === 0 && (
                   <>
                     <DropdownMenuSeparator className="my-1 border-neutral-100 dark:border-neutral-800" />
                     <DropdownMenuItem
                       onClick={() => setDeleteAllDialogOpen(true)}
-                      className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
+                      className="flex items-center gap-2 px-2.5 py-2 sm:py-1.5 rounded-lg text-xs font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
                     >
-                      <Trash className="h-3.5 w-3.5" />
+                      <Trash className="h-3.5 w-3.5 shrink-0" />
                       <span>Hapus Semua Soal</span>
                     </DropdownMenuItem>
                   </>
@@ -2201,108 +2228,110 @@ const QuestionsPage = () => {
               </DropdownMenuContent>
             </DropdownMenu>
 
-            {/* ASISTEN AI CHAT BUTTON - Tersedia untuk SEMUA Guru & Admin */}
-            {(role === "admin" || role === "teacher") && (
-              <NeonButton
-                variant="outline"
-                color="brand"
-                size="sm"
-                onClick={() => setIsAIChatDrawerOpen(true)}
-                className="h-8 gap-1.5"
-              >
-                <Sparkles className="h-3.5 w-3.5" />
-                <span>Chat AI</span>
-              </NeonButton>
-            )}
-
             {/* TAMBAH SOAL BUTTON / DROPDOWN */}
             {canEdit && (
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <button
                     type="button"
-                    className="inline-flex items-center gap-1.5 h-8 px-3.5 text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 active:bg-emerald-700 text-white rounded-md shadow-xs transition-colors cursor-pointer"
+                    className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 h-9 sm:h-8 px-3.5 text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 active:bg-emerald-700 text-white rounded-md shadow-xs transition-colors cursor-pointer whitespace-nowrap"
                   >
-                    <Plus className="h-3.5 w-3.5" />
+                    <Plus className="h-3.5 w-3.5 shrink-0" />
                     <span>Tambah Soal</span>
-                    <ChevronDown className="h-3 w-3 text-white/60 dark:text-neutral-600" />
+                    <ChevronDown className="h-3 w-3 text-white/75 shrink-0" />
                   </button>
                 </DropdownMenuTrigger>
-                <DropdownMenuContent align="start" className="w-64 max-w-[calc(100vw-2rem)] p-1.5 rounded-xl shadow-lg border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 z-[100]">
-                  <DropdownMenuLabel className="text-[10px] font-bold uppercase tracking-wider text-neutral-400 px-2 py-1">
-                    Metode Pembuatan
-                  </DropdownMenuLabel>
+                <DropdownMenuContent align="end" className="w-60 max-w-[calc(100vw-1.5rem)] p-1.5 rounded-xl shadow-lg border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 z-[100]">
                   <DropdownMenuItem
                     onClick={handleCreateClick}
-                    className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs font-medium text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800 cursor-pointer"
+                    className="flex items-center gap-2 px-2.5 py-2 sm:py-1.5 rounded-lg text-xs font-medium text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800 cursor-pointer"
                   >
-                    <Plus className="h-3.5 w-3.5 text-blue-600" />
-                    <div className="flex flex-col">
+                    <Plus className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                    <div className="flex flex-col min-w-0">
                       <span className="font-semibold">Input Manual</span>
                       <span className="text-[10px] text-neutral-400">Editor soal interaktif</span>
                     </div>
                   </DropdownMenuItem>
-                  <DropdownMenuItem
-                    onClick={handleOpenBankSoalSelector}
-                    className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs font-medium text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800 cursor-pointer"
-                  >
-                    <Database className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
-                    <div className="flex flex-col">
-                      <span className="font-semibold">Pilih dari Bank Soal</span>
-                      <span className="text-[10px] text-neutral-400">Salin butir soal dari bank lain / milik sendiri</span>
-                    </div>
-                  </DropdownMenuItem>
-                  <DropdownMenuItem
-                    onClick={handleOpenWaygroundImporter}
-                    className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs font-medium text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800 cursor-pointer"
-                  >
-                    <Globe className="h-3.5 w-3.5 text-purple-600 dark:text-purple-400" />
-                    <div className="flex flex-col">
-                      <span className="font-semibold">Impor dari Wayground</span>
-                      <span className="text-[10px] text-neutral-400">Ambil dari link atau JSON Wayground</span>
-                    </div>
-                  </DropdownMenuItem>
+
                   {(role === "admin" || role === "teacher") && (
-                    <>
-                      <DropdownMenuSeparator className="my-1 border-neutral-100 dark:border-neutral-800" />
-                      <DropdownMenuLabel className="text-[10px] font-bold uppercase tracking-wider text-neutral-400 px-2 py-1">
-                        Bantuan AI
-                      </DropdownMenuLabel>
-                      <DropdownMenuItem
-                        onClick={() => setIsAIChatDrawerOpen(true)}
-                        className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs font-medium text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800 cursor-pointer"
-                      >
-                        <Sparkles className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
-                        <div className="flex flex-col">
-                          <span className="font-semibold flex items-center gap-1.5">
-                            Asisten Chat AI
-                            <span className="px-1.5 py-0.2 rounded-md bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[9px] font-bold">Chatbot</span>
-                          </span>
-                          <span className="text-[10px] text-neutral-400">Buat soal santai lewat chat prompt</span>
-                        </div>
-                      </DropdownMenuItem>
-                      <DropdownMenuItem
-                        onClick={() => setIsAIModalOpen(true)}
-                        className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs font-medium text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800 cursor-pointer"
-                      >
-                        <Wand2 className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" />
-                        <div className="flex flex-col">
-                          <span className="font-semibold">Generator Form AI</span>
-                          <span className="text-[10px] text-neutral-400">Pilih formulir parameter kustom</span>
-                        </div>
-                      </DropdownMenuItem>
-                      <DropdownMenuItem
-                        onClick={() => setIsAIImportOpen(true)}
-                        className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs font-medium text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800 cursor-pointer"
-                      >
-                        <FileText className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
-                        <div className="flex flex-col">
-                          <span className="font-semibold">Smart AI Import PDF</span>
-                          <span className="text-[10px] text-neutral-400">Ekstrak soal otomatis dari PDF</span>
-                        </div>
-                      </DropdownMenuItem>
-                    </>
+                    <DropdownMenuSub>
+                      <DropdownMenuSubTrigger>
+                        <Sparkles className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                        <span className="font-medium">Buat dengan AI</span>
+                      </DropdownMenuSubTrigger>
+                      <DropdownMenuSubContent className="w-60 sm:w-64">
+                        <DropdownMenuItem
+                          onClick={() => setIsAIChatDrawerOpen(true)}
+                          className="flex items-center gap-2 px-2.5 py-2 sm:py-1.5"
+                        >
+                          <Sparkles className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                          <div className="flex flex-col min-w-0">
+                            <span className="font-semibold">Asisten Chat AI</span>
+                            <span className="text-[10px] text-neutral-400">Buat soal santai lewat chat prompt</span>
+                          </div>
+                        </DropdownMenuItem>
+                        <DropdownMenuItem
+                          onClick={() => setIsAIModalOpen(true)}
+                          className="flex items-center gap-2 px-2.5 py-2 sm:py-1.5"
+                        >
+                          <Wand2 className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                          <div className="flex flex-col min-w-0">
+                            <span className="font-semibold">Generator Form AI</span>
+                            <span className="text-[10px] text-neutral-400">Pilih formulir parameter kustom</span>
+                          </div>
+                        </DropdownMenuItem>
+                        <DropdownMenuItem
+                          onClick={() => setIsAIImportOpen(true)}
+                          className="flex items-center gap-2 px-2.5 py-2 sm:py-1.5"
+                        >
+                          <FileText className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                          <div className="flex flex-col min-w-0">
+                            <span className="font-semibold">Smart AI Import PDF</span>
+                            <span className="text-[10px] text-neutral-400">Ekstrak soal otomatis dari PDF</span>
+                          </div>
+                        </DropdownMenuItem>
+                      </DropdownMenuSubContent>
+                    </DropdownMenuSub>
                   )}
+
+                  <DropdownMenuSub>
+                    <DropdownMenuSubTrigger>
+                      <Database className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                      <span className="font-medium">Ambil dari Sumber Lain</span>
+                    </DropdownMenuSubTrigger>
+                    <DropdownMenuSubContent className="w-60 sm:w-64">
+                      <DropdownMenuItem
+                        onClick={handleOpenBankSoalSelector}
+                        className="flex items-center gap-2 px-2.5 py-2 sm:py-1.5"
+                      >
+                        <Database className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                        <div className="flex flex-col min-w-0">
+                          <span className="font-semibold">Pilih dari Bank Soal</span>
+                          <span className="text-[10px] text-neutral-400">Salin dari bank lain / milik sendiri</span>
+                        </div>
+                      </DropdownMenuItem>
+                      <DropdownMenuItem
+                        onClick={handleOpenWaygroundImporter}
+                        className="flex items-center gap-2 px-2.5 py-2 sm:py-1.5"
+                      >
+                        <Globe className="h-3.5 w-3.5 text-purple-600 dark:text-purple-400 shrink-0" />
+                        <div className="flex flex-col min-w-0">
+                          <span className="font-semibold">Impor dari Wayground</span>
+                          <span className="text-[10px] text-neutral-400">Ambil dari link atau JSON Wayground</span>
+                        </div>
+                      </DropdownMenuItem>
+                      <DropdownMenuItem
+                        onClick={() => document.getElementById("unified-import-input")?.click()}
+                        className="flex items-center gap-2 px-2.5 py-2 sm:py-1.5"
+                      >
+                        <Download className="h-3.5 w-3.5 rotate-180 text-blue-600 dark:text-blue-400 shrink-0" />
+                        <div className="flex flex-col min-w-0">
+                          <span className="font-semibold">Import File Soal</span>
+                          <span className="text-[10px] text-neutral-400">Excel (.xlsx), Word (.docx), JSON</span>
+                        </div>
+                      </DropdownMenuItem>
+                    </DropdownMenuSubContent>
+                  </DropdownMenuSub>
                 </DropdownMenuContent>
               </DropdownMenu>
             )}

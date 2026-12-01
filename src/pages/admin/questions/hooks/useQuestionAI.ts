@@ -17,6 +17,54 @@ import {
   normalizeImportedQuestion,
   buildQuestionSavePayload
 } from "../utils/questionNormalize";
+import { normalizeBenarSalahItem } from "../../../../lib/benarSalahNormalizer";
+
+function mapGeneratedQuestionToBatchItem(rawQuestion: any, fallbackType?: string) {
+  const q = normalizeBenarSalahItem(rawQuestion, { requestedType: fallbackType });
+  const qType = q.type || fallbackType || "pilihan_ganda";
+  const choicesBatch: Record<string, { text: string }> = {};
+  let correctKey = (q.answerKey || "").toLowerCase();
+
+  if (q.choices && qType !== "benar_salah") {
+    const foundKeys: string[] = [];
+    if (Array.isArray(q.choices)) {
+      q.choices.forEach((c: any, i: number) => {
+        const key = String.fromCharCode(97 + i);
+        choicesBatch[key] = { text: typeof c === "object" ? (c.text || String(c)) : String(c) };
+        if (typeof c === "object" && c.isCorrect) foundKeys.push(key);
+      });
+    } else {
+      Object.keys(q.choices).forEach(key => {
+        const lowerKey = key.toLowerCase();
+        const val = (q.choices as any)[key];
+        choicesBatch[lowerKey] = { text: typeof val === "object" ? (val.text || String(val)) : String(val) };
+        if (typeof val === "object" && val.isCorrect) foundKeys.push(lowerKey);
+      });
+    }
+    if (foundKeys.length > 0) {
+      correctKey = foundKeys.join(",");
+    }
+  }
+
+  return {
+    text: q.text,
+    type: qType,
+    choices: choicesBatch,
+    correctKey,
+    answerKey: q.answerKey || "",
+    pairs: q.pairs || (qType === "menjodohkan" ? [] : undefined),
+    items: q.items || (qType === "urutkan" || qType === "drag_drop" ? [] : undefined),
+    categories: q.categories || (qType === "klasifikasi" ? [] : undefined),
+    statements: q.statements || (qType === "klasifikasi" || qType === "matriks" || qType === "benar_salah" ? [] : undefined),
+    columns: q.columns || (qType === "matriks" ? [] : undefined),
+    blanks: q.blanks || (qType === "isian_rumpang" ? [] : undefined),
+    shuffleStatements: q.shuffleStatements,
+    groupId: q.groupId || "",
+    groupText: q.groupText || "",
+    isFromAI: true,
+    imageUrl: q.imageUrl || ""
+  };
+}
 
 export interface UseQuestionAIOptions {
   pb: any;
@@ -358,41 +406,7 @@ export function useQuestionAI({
         aiObjectives
       );
 
-      const questionsForReview = generated.map(q => {
-        const qType = q.type || aiType;
-        const choicesBatch: Record<string, { text: string }> = {};
-        let correctKey = "";
-
-        // For choice-based types
-        if (q.choices && (qType === "pilihan_ganda" || qType === "pilihan_ganda_kompleks" || qType === "benar_salah")) {
-          const correctKeys: string[] = [];
-          Object.keys(q.choices).forEach(key => {
-            choicesBatch[key] = { text: q.choices![key].text };
-            if (q.choices![key].isCorrect) {
-              correctKeys.push(key);
-            }
-          });
-          correctKey = correctKeys.length > 0 ? correctKeys.join(",") : (q.answerKey || "").toLowerCase();
-        }
-
-        return {
-          text: q.text,
-          type: qType,
-          choices: Object.keys(choicesBatch).length > 0 ? choicesBatch : undefined,
-          correctKey: correctKey,
-          answerKey: q.answerKey || "",
-          pairs: q.pairs || (qType === "menjodohkan" ? [] : undefined),
-          items: q.items || (qType === "urutkan" || qType === "drag_drop" ? [] : undefined),
-          categories: q.categories || (qType === "klasifikasi" ? [] : undefined),
-          statements: q.statements || (qType === "klasifikasi" || qType === "matriks" || qType === "benar_salah" ? [] : undefined),
-          columns: q.columns || (qType === "matriks" ? [] : undefined),
-          blanks: q.blanks || (qType === "isian_rumpang" ? [] : undefined),
-          shuffleStatements: q.shuffleStatements,
-          groupId: q.groupId || "",
-          groupText: q.groupText || "",
-          isFromAI: true
-        };
-      });
+      const questionsForReview = generated.map(q => mapGeneratedQuestionToBatchItem(q, aiType));
 
       setBatchQuestions(questionsForReview);
       addToast({
@@ -444,40 +458,22 @@ export function useQuestionAI({
         throw new Error("AI tidak menghasilkan soal yang valid.");
       }
 
-      const choicesBatch: Record<string, { text: string }> = {};
-      let correctKey = (regenerated.answerKey || "").toLowerCase();
-
-      if (regenerated.choices) {
-        if (Array.isArray(regenerated.choices)) {
-          regenerated.choices.forEach((c: any, i: number) => {
-            const key = String.fromCharCode(97 + i);
-            choicesBatch[key] = { text: typeof c === 'object' ? (c.text || String(c)) : String(c) };
-            if (typeof c === 'object' && c.isCorrect) correctKey = key;
-          });
-        } else {
-          Object.keys(regenerated.choices).forEach(key => {
-            const lowerKey = key.toLowerCase();
-            const val = (regenerated.choices as any)[key];
-            choicesBatch[lowerKey] = { text: typeof val === 'object' ? (val.text || String(val)) : String(val) };
-            if (typeof val === 'object' && val.isCorrect) correctKey = lowerKey;
-          });
-        }
-      }
-
+      const normalizedRegen = normalizeBenarSalahItem(regenerated, { requestedType: q.type || aiType });
+      const mappedRegen = mapGeneratedQuestionToBatchItem(normalizedRegen, q.type || aiType);
       const updatedRow = {
         ...q,
-        text: regenerated.text,
-        type: regenerated.type || q.type,
-        choices: choicesBatch,
-        correctKey: correctKey,
-        answerKey: regenerated.answerKey || "",
-        pairs: regenerated.pairs || q.pairs,
-        items: regenerated.items || q.items,
-        categories: regenerated.categories || q.categories,
-        statements: regenerated.statements || q.statements,
-        columns: regenerated.columns || q.columns,
-        blanks: regenerated.blanks || q.blanks,
-        shuffleStatements: regenerated.shuffleStatements !== undefined ? regenerated.shuffleStatements : q.shuffleStatements,
+        text: mappedRegen.text,
+        type: mappedRegen.type,
+        choices: mappedRegen.choices,
+        correctKey: mappedRegen.correctKey,
+        answerKey: mappedRegen.answerKey,
+        pairs: mappedRegen.pairs || q.pairs,
+        items: mappedRegen.items || q.items,
+        categories: mappedRegen.categories || q.categories,
+        statements: mappedRegen.statements || q.statements,
+        columns: mappedRegen.columns || q.columns,
+        blanks: mappedRegen.blanks || q.blanks,
+        shuffleStatements: mappedRegen.shuffleStatements !== undefined ? mappedRegen.shuffleStatements : q.shuffleStatements,
         isFromAI: true
       };
 
@@ -692,50 +688,7 @@ export function useQuestionAI({
       }
 
       // NEW SYSTEM: Populate Batch Modal for Review instead of saving directly
-      const questionsForReview = generated.map(q => {
-        const choicesBatch: Record<string, { text: string }> = {};
-        let correctKey = (q.answerKey || "").toLowerCase();
-
-        if (q.choices) {
-          const foundKeys: string[] = [];
-          if (Array.isArray(q.choices)) {
-            q.choices.forEach((c: any, i: number) => {
-              const key = String.fromCharCode(97 + i);
-              choicesBatch[key] = { text: typeof c === 'object' ? (c.text || String(c)) : String(c) };
-              if (typeof c === 'object' && c.isCorrect) foundKeys.push(key);
-            });
-          } else {
-            Object.keys(q.choices).forEach(key => {
-              const lowerKey = key.toLowerCase();
-              const val = (q.choices as any)[key];
-              choicesBatch[lowerKey] = { text: typeof val === 'object' ? (val.text || String(val)) : String(val) };
-              if (typeof val === 'object' && val.isCorrect) foundKeys.push(lowerKey);
-            });
-          }
-          if (foundKeys.length > 0) {
-            correctKey = foundKeys.join(",");
-          }
-        }
-
-        return {
-          text: q.text,
-          type: q.type || aiType,
-          choices: choicesBatch,
-          correctKey: correctKey,
-          answerKey: q.answerKey || "",
-          pairs: q.pairs || (q.type === "menjodohkan" ? [] : undefined),
-          items: q.items || (q.type === "urutkan" || q.type === "drag_drop" ? [] : undefined),
-          categories: q.categories || (q.type === "klasifikasi" ? [] : undefined),
-          statements: q.statements || (q.type === "klasifikasi" || q.type === "matriks" || q.type === "benar_salah" ? [] : undefined),
-          columns: q.columns || (q.type === "matriks" ? [] : undefined),
-          blanks: q.blanks || (q.type === "isian_rumpang" ? [] : undefined),
-          shuffleStatements: q.shuffleStatements,
-          groupId: q.groupId || "",
-          groupText: q.groupText || "",
-          isFromAI: true,
-          imageUrl: q.imageUrl || ""
-        };
-      });
+      const questionsForReview = generated.map(q => mapGeneratedQuestionToBatchItem(q, aiType));
 
       setBatchQuestions(questionsForReview);
       setIsAIModalOpen(false);
@@ -768,51 +721,7 @@ export function useQuestionAI({
   };
 
   const handleApplyAIChatQuestions = (generated: any[]) => {
-    const questionsForReview = generated.map(q => {
-      const qType = q.type || "pilihan_ganda";
-      const choicesBatch: Record<string, { text: string }> = {};
-      let correctKey = (q.answerKey || "").toLowerCase();
-
-      if (q.choices) {
-        const foundKeys: string[] = [];
-        if (Array.isArray(q.choices)) {
-          q.choices.forEach((c: any, i: number) => {
-            const key = String.fromCharCode(97 + i);
-            choicesBatch[key] = { text: typeof c === 'object' ? (c.text || String(c)) : String(c) };
-            if (typeof c === 'object' && c.isCorrect) foundKeys.push(key);
-          });
-        } else {
-          Object.keys(q.choices).forEach(key => {
-            const lowerKey = key.toLowerCase();
-            const val = (q.choices as any)[key];
-            choicesBatch[lowerKey] = { text: typeof val === 'object' ? (val.text || String(val)) : String(val) };
-            if (typeof val === 'object' && val.isCorrect) foundKeys.push(lowerKey);
-          });
-        }
-        if (foundKeys.length > 0) {
-          correctKey = foundKeys.join(",");
-        }
-      }
-
-      return {
-        text: q.text,
-        type: qType,
-        choices: choicesBatch,
-        correctKey: correctKey,
-        answerKey: q.answerKey || "",
-        pairs: q.pairs || (qType === "menjodohkan" ? [] : undefined),
-        items: q.items || (qType === "urutkan" || qType === "drag_drop" ? [] : undefined),
-        categories: q.categories || (qType === "klasifikasi" ? [] : undefined),
-        statements: q.statements || (qType === "klasifikasi" || qType === "matriks" || qType === "benar_salah" ? [] : undefined),
-        columns: q.columns || (qType === "matriks" ? [] : undefined),
-        blanks: q.blanks || (qType === "isian_rumpang" ? [] : undefined),
-        shuffleStatements: q.shuffleStatements,
-        groupId: q.groupId || "",
-        groupText: q.groupText || "",
-        isFromAI: true,
-        imageUrl: q.imageUrl || ""
-      };
-    });
+    const questionsForReview = generated.map(q => mapGeneratedQuestionToBatchItem(q));
 
     setBatchQuestions(questionsForReview);
     setIsBatchModalOpen(true);

@@ -231,27 +231,12 @@ export const QuestionBatchDialog: React.FC<QuestionBatchDialogProps> = ({
                     </div>
                   </div>
 
-                  {(q.type === "pilihan_ganda" || q.type === "pilihan_ganda_kompleks" || q.type === "benar_salah") && (
+                  {(q.type === "pilihan_ganda" || q.type === "pilihan_ganda_kompleks" || !q.type) && (
                     <div className="space-y-4 pt-2">
                       <div className="flex items-center gap-2">
                         <div className="w-1.5 h-6 bg-emerald-500 rounded-full"></div>
                         <p className="text-xs font-black text-slate-400 uppercase tracking-widest">Pilihan Jawaban & Kunci</p>
                       </div>
-                      {/* Fallback: if benar_salah has no choices, create default */}
-                      {q.type === "benar_salah" && (!q.choices || (!q.choices.a && !q.choices.b)) && (
-                        <div className="flex flex-col gap-2.5">
-                          {[{ letter: "a", text: "Benar" }, { letter: "b", text: "Salah" }].map(({ letter, text }) => {
-                            const isCorrect = q.correctKey === letter;
-                            return (
-                              <div key={letter} className={`group relative flex items-center gap-4 p-3 rounded-2xl border transition-all duration-300 ${isCorrect ? "bg-emerald-50/50 dark:bg-emerald-950/20 border-emerald-400" : "bg-slate-50 dark:bg-slate-800/30 border-slate-100 dark:border-slate-800"}`}>
-                                <button type="button" onClick={() => updateBatchItem(index, 'correctKey', letter)} className={`w-10 h-10 rounded-xl flex items-center justify-center font-black text-sm transition-all shadow-sm ${isCorrect ? "bg-emerald-600 text-white" : "bg-white dark:bg-slate-700 text-slate-400"}`}>{letter.toUpperCase()}</button>
-                                <span className="text-sm font-semibold text-slate-700 dark:text-slate-200">{text}</span>
-                                {isCorrect && <div className="bg-emerald-600 text-white p-1 rounded-lg ml-auto"><Check className="w-3 h-3" /></div>}
-                              </div>
-                            );
-                          })}
-                        </div>
-                      )}
                       {/* Normal choices rendering */}
                       {(q.choices && (q.choices.a || q.choices.b)) && (
                         <div className="flex flex-col gap-2.5">
@@ -322,6 +307,118 @@ export const QuestionBatchDialog: React.FC<QuestionBatchDialogProps> = ({
                               </div>
                             );
                           })}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {q.type === "benar_salah" && (
+                    <div className="space-y-3 pt-2">
+                      <div className="flex items-center justify-between">
+                        <div className="flex items-center gap-2">
+                          <div className="w-1.5 h-6 bg-emerald-500 rounded-full"></div>
+                          <p className="text-xs font-black text-slate-400 uppercase tracking-widest">Pernyataan & Kunci Benar / Salah</p>
+                        </div>
+                      </div>
+                      {(!q.statements || q.statements.length === 0) ? (
+                        <div className="text-center py-4 text-xs text-slate-400 italic space-y-2">
+                          <p>Belum ada daftar pernyataan Benar/Salah.</p>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="text-xs"
+                            onClick={() => {
+                              updateBatchItem(index, "statements", [
+                                { id: "1", text: "", answer: "benar" },
+                                { id: "2", text: "", answer: "salah" },
+                                { id: "3", text: "", answer: "benar" }
+                              ]);
+                            }}
+                          >
+                            <Plus className="w-3.5 h-3.5 mr-1" /> Tambah 3 Pernyataan
+                          </Button>
+                        </div>
+                      ) : (
+                        <div className="space-y-2">
+                          {q.statements.map((st: any, sIdx: number) => (
+                            <div key={st.id || sIdx} className="flex items-center gap-2 p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200/80 dark:border-slate-800">
+                              <span className="w-6 h-6 rounded-lg bg-emerald-600 text-white flex items-center justify-center text-xs font-black shrink-0">
+                                {sIdx + 1}
+                              </span>
+                              <input
+                                type="text"
+                                value={st.text || ""}
+                                onChange={(e) => {
+                                  const nextSts = [...(q.statements || [])];
+                                  nextSts[sIdx] = { ...nextSts[sIdx], text: e.target.value };
+                                  updateBatchItem(index, "statements", nextSts);
+                                }}
+                                placeholder={`Pernyataan ${sIdx + 1}...`}
+                                className="flex-1 text-xs p-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 outline-none focus:ring-1 focus:ring-emerald-500"
+                              />
+                              <div className="flex items-center gap-1 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const nextSts = [...(q.statements || [])];
+                                    nextSts[sIdx] = { ...nextSts[sIdx], answer: "benar" };
+                                    updateBatchItem(index, "statements", nextSts);
+                                  }}
+                                  className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition-colors cursor-pointer ${
+                                    (st.answer || "benar") === "benar"
+                                      ? "bg-emerald-600 text-white"
+                                      : "bg-white dark:bg-slate-800 text-slate-500 border border-slate-200 dark:border-slate-700"
+                                  }`}
+                                >
+                                  Benar
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const nextSts = [...(q.statements || [])];
+                                    nextSts[sIdx] = { ...nextSts[sIdx], answer: "salah" };
+                                    updateBatchItem(index, "statements", nextSts);
+                                  }}
+                                  className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition-colors cursor-pointer ${
+                                    st.answer === "salah"
+                                      ? "bg-rose-600 text-white"
+                                      : "bg-white dark:bg-slate-800 text-slate-500 border border-slate-200 dark:border-slate-700"
+                                  }`}
+                                >
+                                  Salah
+                                </button>
+                              </div>
+                              {q.statements.length > 1 && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const nextSts = (q.statements || []).filter((_: any, i: number) => i !== sIdx);
+                                    updateBatchItem(index, "statements", nextSts);
+                                  }}
+                                  className="text-slate-400 hover:text-rose-500 p-1 transition-colors shrink-0"
+                                  title="Hapus pernyataan"
+                                >
+                                  <X className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </div>
+                          ))}
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            className="text-xs text-emerald-600 dark:text-emerald-400"
+                            onClick={() => {
+                              const nextSts = [
+                                ...(q.statements || []),
+                                { id: String((q.statements?.length || 0) + 1), text: "", answer: "benar" }
+                              ];
+                              updateBatchItem(index, "statements", nextSts);
+                            }}
+                          >
+                            <Plus className="w-3.5 h-3.5 mr-1" /> Tambah Pernyataan
+                          </Button>
                         </div>
                       )}
                     </div>

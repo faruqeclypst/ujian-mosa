@@ -24,6 +24,7 @@ interface AcademicPeriodBadgesProps {
   managedGroups?: readonly string[];
   compact?: boolean;
   showGroup?: boolean;
+  excludeGroupLabel?: string;
   showUnsetHint?: boolean;
   className?: string;
 }
@@ -33,11 +34,16 @@ export const AcademicPeriodBadges: React.FC<AcademicPeriodBadgesProps> = ({
   managedGroups = GROUP_AGENDA_PRESETS,
   compact = false,
   showGroup = true,
+  excludeGroupLabel,
   showUnsetHint = false,
   className,
 }) => {
   const resolved = resolveAcademicPeriod(record, managedGroups);
-  const hasStructuredGroup = Boolean(showGroup && resolved.structuredGroup);
+  const matchesExcludedGroup = Boolean(
+    excludeGroupLabel &&
+      resolved.structuredGroup.toLowerCase() === excludeGroupLabel.trim().toLowerCase()
+  );
+  const hasStructuredGroup = Boolean(showGroup && resolved.structuredGroup && !matchesExcludedGroup);
   const hasAny = Boolean(resolved.academicYear || resolved.semester || hasStructuredGroup);
   if (!hasAny && !showUnsetHint) return null;
 
@@ -425,33 +431,19 @@ export const AcademicPeriodFormFields: React.FC<AcademicPeriodFormFieldsProps> =
         {/* Tahun Ajaran */}
         <div className="space-y-1.5">
           <div className="flex items-center justify-between gap-2">
-            <label className="text-xs font-semibold text-neutral-800 dark:text-neutral-200">
+            <label className="text-xs font-semibold text-neutral-800 dark:text-neutral-200 whitespace-nowrap">
               Tahun Ajaran
             </label>
-            <div className="flex items-center gap-2">
-              {(academicYear !== activeAcademicYear || semester !== activeSemester) && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    onAcademicYearChange(activeAcademicYear);
-                    onSemesterChange(activeSemester);
-                  }}
-                  className="text-[11px] font-medium text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
-                >
-                  Pakai aktif ({activeAcademicYear} - {activeSemester})
-                </button>
-              )}
-              {allowCustomYear && (
-                <button
-                  type="button"
-                  onClick={() => setShowCustomYearInput((v) => !v)}
-                  className="inline-flex items-center gap-0.5 text-[11px] font-medium text-neutral-600 dark:text-neutral-300 hover:text-neutral-900 dark:hover:text-white cursor-pointer"
-                >
-                  <Plus className="h-3 w-3" />
-                  <span>Lainnya</span>
-                </button>
-              )}
-            </div>
+            {allowCustomYear && (
+              <button
+                type="button"
+                onClick={() => setShowCustomYearInput((v) => !v)}
+                className="inline-flex items-center gap-0.5 text-[11px] font-medium text-neutral-600 dark:text-neutral-300 hover:text-neutral-900 dark:hover:text-white cursor-pointer shrink-0"
+              >
+                <Plus className="h-3 w-3" />
+                <span>Lainnya</span>
+              </button>
+            )}
           </div>
 
           {showCustomYearInput && allowCustomYear ? (
@@ -743,7 +735,7 @@ export const DuplicateExamModal: React.FC<DuplicateExamModalProps> = ({
         </div>
 
         <div className="pt-2 border-t border-neutral-100 dark:border-neutral-800">
-          <div className="flex items-center justify-between gap-2 mb-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
             <span className="text-xs font-semibold text-neutral-800 dark:text-neutral-200">
               Target Periode &amp; Agenda
             </span>

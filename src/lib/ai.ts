@@ -1,6 +1,7 @@
 import PocketBase from "pocketbase";
 import { jsonrepair } from "jsonrepair";
 import globalPb from "./pocketbase";
+import { normalizeBenarSalahItem } from "./benarSalahNormalizer";
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // 📊 Token Usage Tracking (localStorage-based, per API key)
@@ -670,10 +671,17 @@ const validateQuestions = (questions: any[], isExactSubject: boolean = false, re
       return `>${wrapped}<`;
     });
   };
-  return questions.filter(q => {
+  return questions
+    .map((q) => normalizeBenarSalahItem(q, { requestedType }))
+    .filter(q => {
     // Must have text
     if (!q.text?.trim() && !q.question?.trim()) return false;
     const qType = q.type || requestedType || "pilihan_ganda";
+
+    // For benar_salah: ensure statements exist
+    if (qType === "benar_salah") {
+      if (!Array.isArray(q.statements) || q.statements.length === 0) return false;
+    }
 
     // For multiple choice: must have at least 2 choices
     if ((qType === "pilihan_ganda" || qType === "pilihan_ganda_kompleks") && q.choices && typeof q.choices === "object") {
@@ -923,8 +931,11 @@ const validateQuestions = (questions: any[], isExactSubject: boolean = false, re
     text: stripUnwantedLatex(unescapeLatex(q.text || q.question || ""), isExactSubject),
     type: q.type || requestedType || "pilihan_ganda",
     choices: (() => {
-      const c = q.choices || q.options || undefined;
       const qType = q.type || requestedType || "pilihan_ganda";
+      if (qType === "benar_salah" && Array.isArray(q.statements) && q.statements.length > 0) {
+        return undefined;
+      }
+      const c = q.choices || q.options || undefined;
       if (c && typeof c === 'object') {
         const cleaned: any = {};
         Object.keys(c).forEach(k => {
@@ -951,7 +962,20 @@ const validateQuestions = (questions: any[], isExactSubject: boolean = false, re
     })(),
     pairs: q.pairs || undefined,
     items: q.items || undefined,
-    statements: q.statements || (q.options?.statements ? q.options.statements : undefined),
+    statements: (() => {
+      const rawSt = q.statements || (q.options?.statements ? q.options.statements : undefined);
+      if (!Array.isArray(rawSt)) return undefined;
+      return rawSt.map((s: any) =>
+        s && typeof s === "object"
+          ? {
+              ...s,
+              text: isExactSubject
+                ? unescapeLatex(String(s.text || ""))
+                : stripUnwantedLatex(unescapeLatex(String(s.text || "")), isExactSubject),
+            }
+          : s
+      );
+    })(),
     categories: q.categories || (q.options?.categories ? q.options.categories : undefined),
     columns: q.columns || (q.options?.columns ? q.options.columns : undefined),
     blanks: q.blanks || (q.options?.blanks ? q.options.blanks : undefined),
@@ -1108,7 +1132,7 @@ const _generateQuestionsAIInternal = async (
           case "pilihan_ganda_kompleks":
             return `{"groupText":"<HTML stimulus lengkap>","groupId":"LIT-001","questions":[{"text":"pertanyaan","type":"pilihan_ganda_kompleks","choices":{"a":{"text":"...","isCorrect":true},"b":{"text":"...","isCorrect":false},"c":{"text":"...","isCorrect":true},"d":{"text":"...","isCorrect":false},"e":{"text":"...","isCorrect":false}},"answerKey":"a,c"}]}`;
           case "benar_salah":
-            return `{"groupText":"<HTML stimulus lengkap>","groupId":"LIT-001","questions":[{"text":"<pernyataan>","type":"benar_salah","choices":{"a":{"text":"Benar","isCorrect":true},"b":{"text":"Salah","isCorrect":false}},"answerKey":"a"}]}`;
+            return `{"groupText":"<HTML stimulus lengkap>","groupId":"LIT-001","questions":[{"text":"Tentukan nilai kebenaran (Benar atau Salah) untuk setiap pernyataan berikut berdasarkan bacaan:","type":"benar_salah","statements":[{"id":"1","text":"Pernyataan 1...","answer":"benar"},{"id":"2","text":"Pernyataan 2...","answer":"salah"},{"id":"3","text":"Pernyataan 3...","answer":"benar"}],"answerKey":"1:benar,2:salah,3:benar"}]}`;
           case "isian_singkat":
             return `{"groupText":"<HTML stimulus lengkap>","groupId":"LIT-001","questions":[{"text":"pertanyaan","type":"isian_singkat","answerKey":"jawaban singkat"}]}`;
           case "uraian":
@@ -1206,8 +1230,8 @@ Hanya JSON. Pastikan stimulus selesai sempurna.`;
           return `OUTPUT JSON: {"questions":[{"text":"...","type":"pilihan_ganda_kompleks","choices":{"a":{"text":"...","isCorrect":true},"b":{"text":"...","isCorrect":false},"c":{"text":"...","isCorrect":true},"d":{"text":"...","isCorrect":false},"e":{"text":"...","isCorrect":false}},"answerKey":"a,c"}]}
 CATATAN: Lebih dari 1 jawaban benar (2-3 jawaban benar). answerKey berisi huruf-huruf benar dipisah koma.`;
         case "benar_salah":
-          return `OUTPUT JSON: {"questions":[{"text":"<p>Pernyataan yang harus dinilai Benar atau Salah</p>","type":"benar_salah","choices":{"a":{"text":"Benar","isCorrect":true},"b":{"text":"Salah","isCorrect":false}},"answerKey":"a"}]}
-CATATAN: Setiap soal adalah PERNYATAAN yang harus dinilai Benar atau Salah. Choices hanya 2: a=Benar, b=Salah. Variasi jawaban benar/salah.`;
+          return `OUTPUT JSON: {"questions":[{"text":"Tentukan nilai kebenaran (Benar atau Salah) untuk setiap pernyataan berikut:","type":"benar_salah","statements":[{"id":"1","text":"Pernyataan 1...","answer":"benar"},{"id":"2","text":"Pernyataan 2...","answer":"salah"},{"id":"3","text":"Pernyataan 3...","answer":"benar"}],"answerKey":"1:benar,2:salah,3:benar"}]}
+CATATAN: Gunakan format Matriks Pernyataan ANBK via array 'statements' (answer: "benar" atau "salah"). DILARANG memakai 'choices' A/B.`;
         case "isian_singkat":
           return `OUTPUT JSON: {"questions":[{"text":"...","type":"isian_singkat","answerKey":"jawaban singkat 1-3 kata"}]}
 CATATAN: Tidak ada choices. answerKey berisi jawaban singkat (1-3 kata). Soal harus punya jawaban pasti dan jelas.`;
@@ -1371,7 +1395,7 @@ const _generateSingleQuestionInternal = async (
         case "pilihan_ganda_kompleks":
           return `JSON:{"text":"...","type":"pilihan_ganda_kompleks","choices":{"a":{"text":"...","isCorrect":true},"b":{"text":"...","isCorrect":false},"c":{"text":"...","isCorrect":true},"d":{"text":"...","isCorrect":false},"e":{"text":"...","isCorrect":false}},"answerKey":"a,c"}`;
         case "benar_salah":
-          return `JSON:{"text":"<pernyataan>","type":"benar_salah","choices":{"a":{"text":"Benar","isCorrect":true},"b":{"text":"Salah","isCorrect":false}},"answerKey":"a"}`;
+          return `JSON:{"text":"Tentukan nilai kebenaran (Benar atau Salah) untuk setiap pernyataan berikut:","type":"benar_salah","statements":[{"id":"1","text":"Pernyataan 1...","answer":"benar"},{"id":"2","text":"Pernyataan 2...","answer":"salah"},{"id":"3","text":"Pernyataan 3...","answer":"benar"}],"answerKey":"1:benar,2:salah,3:benar"}`;
         case "isian_singkat":
           return `JSON:{"text":"...","type":"isian_singkat","answerKey":"jawaban singkat"}`;
         case "uraian":
@@ -1802,8 +1826,8 @@ export const generateFromMaterialAI = async (
           return `JSON: {"questions":[{"text":"pertanyaan","type":"pilihan_ganda_kompleks","choices":{"a":{"text":"...","isCorrect":true},"b":{"text":"...","isCorrect":false},"c":{"text":"...","isCorrect":true},"d":{"text":"...","isCorrect":false},"e":{"text":"...","isCorrect":false}},"answerKey":"a,c"}]}
 Lebih dari 1 jawaban benar.`;
         case "benar_salah":
-          return `JSON: {"questions":[{"text":"<pernyataan>","type":"benar_salah","choices":{"a":{"text":"Benar","isCorrect":true},"b":{"text":"Salah","isCorrect":false}},"answerKey":"a"}]}
-Setiap soal adalah PERNYATAAN. Choices hanya 2: a=Benar, b=Salah.`;
+          return `JSON: {"questions":[{"text":"Tentukan nilai kebenaran (Benar atau Salah) untuk setiap pernyataan berikut:","type":"benar_salah","statements":[{"id":"1","text":"Pernyataan 1...","answer":"benar"},{"id":"2","text":"Pernyataan 2...","answer":"salah"},{"id":"3","text":"Pernyataan 3...","answer":"benar"}],"answerKey":"1:benar,2:salah,3:benar"}]}
+Format Matriks ANBK wajib menggunakan array 'statements' (answer: "benar"/"salah"), DILARANG pakai 'choices' A/B.`;
         case "isian_singkat":
           return `JSON: {"questions":[{"text":"pertanyaan","type":"isian_singkat","answerKey":"jawaban singkat"}]}
 Tidak ada choices. answerKey berisi jawaban pasti 1-3 kata.`;
@@ -2272,14 +2296,14 @@ const parseQuestionsFromRawText = (text: string, isExact: boolean = false): { re
     .filter(b => b.trim().length > 0);
 
   for (const block of questionBlocks) {
-    if (!block.match(/(?:[A-E]\.|\([A-E]\))/i) && !block.match(/\[Soal/i)) continue;
+    if (!block.match(/(?:[A-E][.)]|\([A-E]\))/i) && !block.match(/\[Soal/i)) continue;
 
     let cleaned = block
       .replace(/^\[Soal\s*\d+\s*(?:\([^)]+\))?\]:\s*/i, "")
       .replace(/^\s*(?:Soal\s*)?\d+[\.\)]\s*/i, "");
 
     let answerKey = "";
-    const keyMatch = cleaned.match(/(?:Kunci(?:\s*jawaban)?|Jawaban\s*benar|Jawaban):\s*([A-Ea-e])/i);
+    const keyMatch = cleaned.match(/(?:Kunci(?:\s*jawaban)?|Jawaban\s*benar|Jawaban):\s*(Benar|Salah|True|False|[A-Ea-e])(?![a-zA-Z])/i);
     if (keyMatch) {
       answerKey = keyMatch[1].toLowerCase();
       cleaned = cleaned.replace(keyMatch[0], "");
@@ -2316,19 +2340,28 @@ const parseQuestionsFromRawText = (text: string, isExact: boolean = false): { re
     }
 
     const hasValidChoices = Object.keys(choices).length >= 2;
-    // Hanya anggap sebagai soal pilihan ganda jika minimal ada 2 pilihan (A & B)
     if (questionText.trim() && hasValidChoices) {
-      ["a", "b", "c", "d", "e"].forEach(letter => {
-        if (!choices[letter]) {
-          choices[letter] = { text: "", isCorrect: false };
-        }
-      });
-      questions.push({
+      const normalized = normalizeBenarSalahItem({
         text: stripUnwantedLatex(questionText.trim(), isExact),
         type: "pilihan_ganda",
         choices,
         answerKey: answerKey || (Object.keys(choices).find(k => choices[k].isCorrect) || "a")
       });
+      if (normalized.type === "benar_salah") {
+        questions.push(normalized);
+      } else {
+        ["a", "b", "c", "d", "e"].forEach(letter => {
+          if (!choices[letter]) {
+            choices[letter] = { text: "", isCorrect: false };
+          }
+        });
+        questions.push({
+          text: stripUnwantedLatex(questionText.trim(), isExact),
+          type: "pilihan_ganda",
+          choices,
+          answerKey: answerKey || (Object.keys(choices).find(k => choices[k].isCorrect) || "a")
+        });
+      }
     }
   }
 
@@ -2371,7 +2404,7 @@ export const chatQuestionAssistantAI = async (
 ### 📝 1. Pembuatan Beragam Tipe Butir Soal
 • **Pilihan Ganda (5 Opsi A–E)**: Standar wajib 5 opsi A, B, C, D, dan E lengkap dengan opsi pengecoh realistis & kunci jawaban.
 • **Pilihan Ganda Kompleks (5 Opsi A–E)**: Standar 5 opsi A–E dengan lebih dari satu pilihan jawaban yang benar.
-• **Benar / Salah**: Evaluasi konsep atau analisis pernyataan materi.
+• **Benar / Salah**: Tabel pernyataan Benar/Salah bergaya ANBK (bukan pilihan ganda A/B).
 • **Menjodohkan**: Pemetaan premis kiri dan pasangan benar di kolom kanan.
 • **Urutkan**: Mengurutkan tahapan proses, siklus peristiwa, atau logika algoritma.
 • **Isian Singkat & Uraian**: Lengkap dengan rubrik penilaian esai.
@@ -2434,8 +2467,10 @@ PANDUAN FORMAT STRUKTUR BUTIR SOAL SESUAI PERMINTAAN:
    WAJIB SELALU 5 OPSI (A, B, C, D, E) — DILARANG HANYA 4 OPSI (A-D)!
    {"text": "Pernyataan/pertanyaan...", "type": "pilihan_ganda_kompleks", "choices": {"a": {"text": "...", "isCorrect": true}, "b": {"text": "...", "isCorrect": false}, "c": {"text": "...", "isCorrect": true}, "d": {"text": "...", "isCorrect": false}, "e": {"text": "...", "isCorrect": false}}, "answerKey": "a,c"}
 
-3. Benar / Salah (type: "benar_salah"):
-   {"text": "Pernyataan yang harus dinilai...", "type": "benar_salah", "choices": {"a": {"text": "Benar", "isCorrect": true}, "b": {"text": "Salah", "isCorrect": false}}, "answerKey": "a"}
+3. Benar / Salah (type: "benar_salah" — WAJIB format Matriks Pernyataan ANBK):
+   DILARANG keras membuat soal Benar/Salah dalam bentuk pilihan ganda A. Benar / B. Salah (dilarang memakai field 'choices'!) dan DILARANG memberi type "pilihan_ganda"!
+   WAJIB menggunakan array 'statements' (minimal 2-4 pernyataan per soal yang masing-masing bernilai "benar" atau "salah", atau 1 pernyataan jika pengguna meminta format tunggal):
+   {"text": "Tentukan nilai kebenaran (Benar atau Salah) untuk setiap pernyataan berikut:", "type": "benar_salah", "statements": [{"id": "1", "text": "Pernyataan 1...", "answer": "benar"}, {"id": "2", "text": "Pernyataan 2...", "answer": "salah"}, {"id": "3", "text": "Pernyataan 3...", "answer": "benar"}], "answerKey": "1:benar,2:salah,3:benar"}
 
 4. Menjodohkan (type: "menjodohkan"):
    WAJIB array 'pairs' (left = premis kiri, right = jawaban benar kanan).
@@ -2451,9 +2486,10 @@ PANDUAN FORMAT STRUKTUR BUTIR SOAL SESUAI PERMINTAAN:
 7. Uraian (type: "uraian"):
    {"text": "Jelaskan prinsip kerja transformator...", "type": "uraian", "answerKey": "Rubrik: Menjelaskan induksi elektromagnetik dan perbandingan lilitan"}
 
-ATURAN WAJIB JUMLAH OPSI PILIHAN GANDA (SANGAT KETAT):
+ATURAN WAJIB JUMLAH OPSI PILIHAN GANDA (KHUSUS PILIHAN GANDA, BUKAN BENAR/SALAH):
 - Untuk tipe Pilihan Ganda (pilihan_ganda) maupun Pilihan Ganda Kompleks (pilihan_ganda_kompleks), Anda WAJIB SELALU menghasilkan TEPAT 5 OPSI PILIHAN: A, B, C, D, dan E (keys: "a", "b", "c", "d", "e").
 - JANGAN PERNAH hanya membuat 4 pilihan (A-D)! Opsi E WAJIB disertakan dengan teks pengecoh yang logis, masuk akal, dan proporsional panjangnya.
+- Untuk tipe Benar / Salah (benar_salah), JANGAN PERNAH memakai 'choices' A/B atau label type "pilihan_ganda"; SELALU gunakan type "benar_salah" dengan array 'statements'.
 
 KEMAMPUAN PERCAKAPAN MULTI-TURN & FOLLOW-UP:
 - Anda mengingat dan memahami seluruh riwayat percakapan dan butir soal di atas.
@@ -2511,14 +2547,22 @@ Kembalikan HANYA JSON murni tanpa pembungkus narasi apapun.`;
 
   let replyText = "";
   let questions: AIGeneratedQuestion[] = [];
+  const wantsBenarSalahOnly =
+    /\b(benar\s*[\/-]?\s*salah|true\s*[\/-]?\s*false)\b/i.test(lastUserMsg) &&
+    !/\b(pilihan\s*ganda|pg\b|uraian|essay|esai|isian|menjodohkan|urutkan|drag|matriks|klasifikasi)\b/i.test(lastUserMsg);
+  const requestedTypeHint = wantsBenarSalahOnly ? "benar_salah" : undefined;
 
   try {
     const parsed = robustJSONParse(content);
     if (parsed) {
       replyText = parsed.reply || parsed.message || parsed.text || "";
-      const rawQuestions = parsed.questions || parsed.data || (Array.isArray(parsed) ? parsed : []);
+      const rawQuestions =
+        parsed.questions ||
+        parsed.data ||
+        parsed.soal ||
+        (Array.isArray(parsed) ? parsed : (parsed.text ? [parsed] : []));
       if (rawQuestions.length > 0) {
-        questions = validateQuestions(rawQuestions, ctx.isExact || ctx.isChemistry);
+        questions = validateQuestions(rawQuestions, ctx.isExact || ctx.isChemistry, requestedTypeHint);
       }
     }
   } catch (parseErr) {
@@ -2528,9 +2572,13 @@ Kembalikan HANYA JSON murni tanpa pembungkus narasi apapun.`;
       try {
         const parsed = robustJSONParse(jsonMatch[1]);
         replyText = parsed.reply || content.replace(/```(?:json)?\s*[\s\S]*?\s*```/, "").trim();
-        const rawQuestions = parsed.questions || parsed.data || (Array.isArray(parsed) ? parsed : []);
+        const rawQuestions =
+          parsed.questions ||
+          parsed.data ||
+          parsed.soal ||
+          (Array.isArray(parsed) ? parsed : (parsed.text ? [parsed] : []));
         if (rawQuestions.length > 0) {
-          questions = validateQuestions(rawQuestions, ctx.isExact || ctx.isChemistry);
+          questions = validateQuestions(rawQuestions, ctx.isExact || ctx.isChemistry, requestedTypeHint);
         }
       } catch { }
     } else {
@@ -2542,7 +2590,9 @@ Kembalikan HANYA JSON murni tanpa pembungkus narasi apapun.`;
   if (questions.length === 0 && content) {
     const fallbackResult = parseQuestionsFromRawText(content, ctx.isExact || ctx.isChemistry);
     if (fallbackResult.questions.length > 0) {
-      questions = fallbackResult.questions;
+      questions = requestedTypeHint
+        ? fallbackResult.questions.map((q) => normalizeBenarSalahItem(q, { requestedType: requestedTypeHint }))
+        : fallbackResult.questions;
       if (fallbackResult.replyText) {
         replyText = fallbackResult.replyText;
       }
