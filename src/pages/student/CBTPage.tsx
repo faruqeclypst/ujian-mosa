@@ -2680,7 +2680,7 @@ const CBTPage = () => {
   }
 
   return (
-    <div className="h-screen h-[100dvh] bg-slate-50 dark:bg-slate-950 flex flex-col overflow-hidden select-none font-sans">
+    <div className="fixed inset-0 bg-slate-50 dark:bg-slate-950 flex flex-col overflow-hidden select-none font-sans">
       {canFullscreen && !isExamBrowser && !isFullscreen && !loading && !isLocked && (
         <div className="fixed inset-0 z-[45] bg-slate-900/90 backdrop-blur-md flex flex-col items-center justify-center p-6 text-center animate-in fade-in duration-300">
           <div className="w-20 h-20 bg-amber-100/20 rounded-3xl flex items-center justify-center mb-6 border border-amber-500/30">
@@ -2737,7 +2737,7 @@ const CBTPage = () => {
           </div>
         </div>
       )}
-      <header className="sticky top-0 z-50 bg-white/90 dark:bg-slate-900/90 backdrop-blur-3xl border-b border-slate-100 dark:border-slate-800 min-h-[2.85rem] sm:min-h-[4.5rem] h-auto px-2.5 sm:px-8 py-1 sm:py-0 flex items-center justify-between shadow-sm">
+      <header className="sticky top-0 shrink-0 z-50 bg-white/90 dark:bg-slate-900/90 backdrop-blur-3xl border-b border-slate-100 dark:border-slate-800 min-h-[2.85rem] sm:min-h-[4.5rem] h-auto px-2.5 sm:px-8 py-1 sm:py-0 flex items-center justify-between shadow-sm">
         <div className="flex items-center gap-1.5 sm:gap-4">
           <div className="flex items-center gap-1.5 sm:gap-3 bg-slate-100 dark:bg-slate-800 px-2 sm:px-4 py-1 sm:py-2 rounded-xl sm:rounded-2xl border border-slate-200 dark:border-slate-700 shadow-sm">
             {/* Mobile: sync icon replaces clock when syncing */}
@@ -2871,9 +2871,9 @@ const CBTPage = () => {
         </div>
       </header>
 
-      <div className="flex-1 flex flex-col lg:flex-row overflow-hidden">
+      <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
         <div
-          className="flex-1 min-h-0 overflow-y-auto p-2 sm:p-6 space-y-2.5 sm:space-y-6 text-slate-800"
+          className="flex-1 min-h-0 overflow-y-auto p-2 pb-24 sm:p-6 sm:pb-24 lg:pb-6 space-y-2.5 sm:space-y-6 text-slate-800 overscroll-y-contain"
           onClick={(e) => {
             const target = e.target as HTMLElement;
             // Only handle clicks on images inside MathText/rich-text content (not SmartImage which has its own handler)
@@ -2889,7 +2889,8 @@ const CBTPage = () => {
           style={{
             fontSize: `${fontSize === 1 ? 'inherit' : `${fontSize * 100}%`}`,
             WebkitUserSelect: 'none',
-            userSelect: 'none'
+            userSelect: 'none',
+            WebkitOverflowScrolling: 'touch'
           }}
         >
           {!loading && questions.length === 0 && (
@@ -3091,7 +3092,7 @@ const CBTPage = () => {
         </aside>
       </div>
 
-      <div className="sticky bottom-0 bg-white/95 dark:bg-slate-900/95 backdrop-blur-2xl border-t border-slate-100 dark:border-slate-800 px-3 py-2 sm:p-6 lg:hidden flex justify-between items-center z-40 pb-[max(0.5rem,env(safe-area-inset-bottom,0px))]">
+      <div className="fixed bottom-0 inset-x-0 shrink-0 bg-white/95 dark:bg-slate-900/95 backdrop-blur-2xl border-t border-slate-100 dark:border-slate-800 px-3 py-2 sm:p-6 lg:hidden flex justify-between items-center z-40 pb-[max(0.5rem,env(safe-area-inset-bottom,0px))]">
         <button
           type="button"
           disabled={currentQuestionIndex === 0}
