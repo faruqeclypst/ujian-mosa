@@ -1262,7 +1262,7 @@ func ansString(ans map[string]any, key string) string {
 // adminForceSubmitWithoutManualPayload mendeteksi aksi Force Submit oleh
 // admin/guru: status transisi dari ongoing/LOCKED -> finished tanpa payload
 // answers/overrides/penilaian esai manual dari klien. Dipakai agar ruangan
-// besar (>200 peserta, yang tidak memuat answers di list monitoring) tetap
+// besar (>300 peserta, yang tidak memuat answers di list monitoring) tetap
 // mendapat skor objektif resmi dari answers tersimpan di SQLite.
 func adminForceSubmitWithoutManualPayload(e *core.RecordRequestEvent, stored *core.Record, isAdmin bool) bool {
 	if !isAdmin || stored == nil {

@@ -127,11 +127,11 @@ const MonitoringPage = () => {
   // field answers yang berat. Progres diambil dari `answeredCount` (dihitung
   // server-side), detail jawaban diambil on-demand saat baris siswa dibuka.
   // Tombol refresh tetap berfungsi (memakai fetch ringan yang sama).
-  const LARGE_ROOM_THRESHOLD = 200;
+  const LARGE_ROOM_THRESHOLD = 300;
   const [isLargeRoom, setIsLargeRoom] = useState(false);
   const largeRoomRef = useRef(false);
   const [detailAnswers, setDetailAnswers] = useState<Record<string, any>>({});
-  // Kunci monitoring untuk non-admin saat ujian besar (>200 peserta)
+  // Kunci monitoring untuk non-admin saat ujian besar (>300 peserta)
   const [monitoringLocked, setMonitoringLocked] = useState(false);
   // Field ringan untuk daftar attempts (tanpa `answers` yang bisa puluhan KB/record)
   const ATTEMPT_LITE_FIELDS = "id,studentId,examRoomId,status,isOnline,lastHeartbeat,score,correct,total,cheatCount,submittedAt,submitTime,created,updated,startedAt,startTime,overrides,objectiveScore,objectiveCorrect,objectiveTotal,essayScore,essayCorrect,essayGraded,essayTotal,answeredCount";
@@ -477,7 +477,7 @@ const MonitoringPage = () => {
       }
 
       // 3. Ambil DATA PENGERJAAN — ringan dulu (tanpa answers yang berat).
-      // Room kecil (<=200 attempt) di-upgrade ke data penuh agar live score
+      // Room kecil (<=300 attempt) di-upgrade ke data penuh agar live score
       // & realtime tetap kaya seperti sebelumnya.
       if (pb) {
         let loadedAttempts: any[] = await pb.collection('attempts').getFullList({
@@ -1534,7 +1534,7 @@ const MonitoringPage = () => {
     );
   }
 
-  // 2. Monitoring dikunci untuk non-admin saat ujian besar (>200 peserta)
+  // 2. Monitoring dikunci untuk non-admin saat ujian besar (>300 peserta)
   if (monitoringLocked) {
     return (
       <div className="flex flex-col items-center justify-center min-h-[60vh] space-y-4 animate-in fade-in duration-500">
@@ -1547,7 +1547,7 @@ const MonitoringPage = () => {
           Monitoring Dikunci
         </h2>
         <p className="text-sm text-slate-500 dark:text-slate-400 text-center max-w-md font-semibold">
-          Halaman monitoring dikunci selama ujian besar berlangsung (&gt;200 peserta) untuk menjaga performa server.
+          Halaman monitoring dikunci selama ujian besar berlangsung (&gt;300 peserta) untuk menjaga performa server.
           Hanya admin yang dapat mengakses. Anda tetap dapat mengelola bank soal dan fungsi lainnya.
         </p>
       </div>
