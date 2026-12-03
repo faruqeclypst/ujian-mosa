@@ -44,6 +44,7 @@ import { EquationStudioModal } from "../../components/dialogs/EquationStudioModa
 import { AIChatQuestionDrawer } from "../../components/dialogs/AIChatQuestionDrawer";
 import { insertImageIntoQuestionText } from "../../lib/imageSearch";
 import { normalizeBenarSalahItem } from "../../lib/benarSalahNormalizer";
+import { splitAnswerAlternatives } from "../../lib/gradingCore";
 import { Select } from "../../components/ui/select";
 import ReactQuill from "react-quill";
 import Quill, {
@@ -1653,7 +1654,7 @@ const QuestionFormPage = () => {
           text: passage,
           blanks: blanks.map(b => ({
             id: b.id,
-            answers: b.answersText.split(",").map(a => a.trim()).filter(Boolean),
+            answers: splitAnswerAlternatives(b.answersText),
             caseSensitive: !!b.caseSensitive
           }))
         };

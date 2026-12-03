@@ -6,6 +6,7 @@ import { Loader2, BookOpen, Trophy, Clock, ChevronRight, ArrowLeft, CheckCircle2
 import { Badge } from "../ui/badge";
 import { cn } from "../../lib/utils";
 import { MathText } from "../ui/MathText";
+import { computeQuestionScore, extractOverrides } from "../../lib/gradingCore";
 
 interface StudentScoresDialogProps {
   isOpen: boolean;
@@ -181,7 +182,7 @@ const StudentScoresDialog = ({ isOpen, onClose, studentId, studentName }: Studen
           startedAt: loginTime || null,
           duration: durationStr,
           answers: attempt.answers || {},
-          overrides: attempt.overrides || {}
+          overrides: extractOverrides(attempt)
         });
       }
 
@@ -266,121 +267,8 @@ const StudentScoresDialog = ({ isOpen, onClose, studentId, studentName }: Studen
     }
   };
 
-  const isFuzzyMatch = (studentAns: any, correctKey: string) => {
-    if (typeof studentAns !== "string" || !correctKey) return false;
-    const sAns = studentAns.trim().toLowerCase().replace(/[^a-z0-9]/g, "");
-    const cKey = correctKey.trim().toLowerCase().replace(/[^a-z0-9]/g, "");
-    if (sAns === cKey) return true;
-    if (!sAns || !cKey) return false;
-    if (cKey.length < 3) return sAns === cKey;
-    const distance = (a: string, b: string) => {
-      const matrix = Array(b.length + 1).fill(null).map(() => Array(a.length + 1).fill(null));
-      for (let i = 0; i <= a.length; i++) matrix[0][i] = i;
-      for (let j = 0; j <= b.length; j++) matrix[j][0] = j;
-      for (let j = 1; j <= b.length; j++) {
-        for (let i = 1; i <= a.length; i++) {
-          const cost = a[i - 1] === b[j - 1] ? 0 : 1;
-          matrix[j][i] = Math.min(matrix[j][i - 1] + 1, matrix[j - 1][i] + 1, matrix[j - 1][i - 1] + cost);
-        }
-      }
-      return matrix[b.length][a.length];
-    };
-    const dist = distance(sAns, cKey);
-    const maxAllowed = cKey.length > 8 ? 2 : (cKey.length >= 4 ? 1 : 0);
-    return dist <= maxAllowed;
-  };
-
-  const checkAnswer = (q: any, ans: any, overrides: Record<string, boolean>) => {
-    if (overrides[q.id] !== undefined) return overrides[q.id];
-    if (ans === undefined || ans === null) return false;
-
-    const type = q.type || "pilihan_ganda";
-    if (type === "pilihan_ganda" || type === "multiple_choice") {
-      const ck = Object.keys(q.choices || {}).find(k => k.toLowerCase() === String(ans).toLowerCase());
-      return ck ? q.choices![ck]?.isCorrect === true : false;
-    }
-    if (type === "benar_salah" || type === "true_false") {
-      const sts = q.statements || (q.choices && q.choices.statements);
-      if (Array.isArray(sts) && sts.length > 0) {
-        if (typeof ans !== "object" || ans === null || Array.isArray(ans)) return false;
-        return sts.every((st: any) => {
-          const expected = (st.answer || "benar").toLowerCase();
-          const given = (ans[st.id] || "").toLowerCase();
-          return given === expected;
-        });
-      } else {
-        const ck = Object.keys(q.choices || {}).find(k => k.toLowerCase() === String(ans).toLowerCase());
-        return ck ? q.choices![ck]?.isCorrect === true : false;
-      }
-    }
-    if (type === "pilihan_ganda_kompleks" || type === "complex_choice" || type === "complex_multiple_choice") {
-      const correctKeys = Object.keys(q.choices || {}).filter(k => q.choices![k]?.isCorrect).map(k => k.toLowerCase());
-      const studentKeys = Array.isArray(ans) ? ans.map((k: string) => String(k).toLowerCase()) : [];
-      return correctKeys.length > 0 && studentKeys.length === correctKeys.length && studentKeys.every((k: string) => correctKeys.includes(k));
-    }
-    if (type === "isian_singkat" || type === "short_answer") {
-      return isFuzzyMatch(ans, q.answerKey || "");
-    }
-    if (type === "urutkan" || type === "drag_drop" || type === "ordering" || type === "sequence") {
-      const co = (q.items || []).map((it: any) => it.id);
-      return Array.isArray(ans) && ans.length === co.length && ans.every((v: string, i: number) => v === co[i]);
-    }
-    if (type === "menjodohkan" || type === "matching") {
-      const pairs = q.pairs || [];
-      return pairs.length > 0 && typeof ans === "object" && ans !== null && pairs.every((p: any) => ans[p.id] === p.right);
-    }
-    if (type === "klasifikasi" || type === "matriks") {
-      const sts = q.statements || (q.choices && q.choices.statements);
-      if (Array.isArray(sts) && sts.length > 0) {
-        if (typeof ans !== "object" || ans === null || Array.isArray(ans)) return false;
-        return sts.every((st: any) => String(ans[st.id] ?? "") === String(st.answer ?? ""));
-      }
-      return false;
-    }
-    if (type === "isian_rumpang" || type === "cloze") {
-      const blanks = q.blanks || (q.choices && q.choices.blanks);
-      if (Array.isArray(blanks) && blanks.length > 0) {
-        if (typeof ans !== "object" || ans === null || Array.isArray(ans)) return false;
-        return blanks.every((bl: any) => {
-          const bid = String(bl.id ?? "");
-          if (!bid) return true;
-          let given = String(ans[bid] ?? "").trim();
-          const cs = bl.caseSensitive === true;
-          if (!cs) given = given.toLowerCase();
-          if (!given) return false;
-          const acc = Array.isArray(bl.answers) ? bl.answers : (bl.answers != null ? [bl.answers] : []);
-          return acc.some((a: any) => {
-            let exp = String(a ?? "").trim();
-            if (!cs) exp = exp.toLowerCase();
-            return exp && given === exp;
-          });
-        });
-      }
-      return false;
-    }
-    if (type === "hotspot") {
-      const areas = q.areas || (q.choices && q.choices.areas) || [];
-      if (!Array.isArray(areas) || areas.length === 0) return false;
-      const inArea = (px: number, py: number, ar: any) => {
-        const ax = Number(ar.x), ay = Number(ar.y), aw = Number(ar.w), ah = Number(ar.h);
-        if (isNaN(ax) || isNaN(ay) || isNaN(aw) || isNaN(ah)) return false;
-        return px >= ax && px <= ax + aw && py >= ay && py <= ay + ah;
-      };
-      const hmode = String(q.hotspotMode || (q.choices && q.choices.mode) || "any").toLowerCase();
-      if (hmode === "all") {
-        const pts = Array.isArray(ans) ? ans : [];
-        return areas.every((ar: any) => pts.some((pt: any) => {
-          const px = Number(pt?.x), py = Number(pt?.y);
-          return !isNaN(px) && !isNaN(py) && inArea(px, py, ar || {});
-        }));
-      } else {
-        if (typeof ans !== "object" || ans === null || Array.isArray(ans)) return false;
-        const hx = Number(ans.x), hy = Number(ans.y);
-        if (isNaN(hx) || isNaN(hy)) return false;
-        return areas.some((ar: any) => inArea(hx, hy, ar || {}));
-      }
-    }
-    return false;
+  const checkAnswer = (q: any, ans: any, overrides: Record<string, any>) => {
+    return computeQuestionScore(q, ans, overrides) >= 1;
   };
 
   const getScoreColor = (score: number | null) => {

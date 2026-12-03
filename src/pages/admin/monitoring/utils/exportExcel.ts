@@ -1,5 +1,13 @@
 import * as XLSX from "xlsx-js-style";
-import { checkAns, getTargetQuestions, computeQuestionScore, stripHtmlTags, getSafeSheetName } from "./helpers";
+import { getTargetQuestions, computeQuestionScore, stripHtmlTags, getSafeSheetName } from "./helpers";
+import { formatCheatExcelLabel, formatRemainingExcel, formatUsedExcel } from "../../../../lib/attemptMetrics";
+import {
+  calculateAttemptTotals,
+  extractOverrides,
+  getBlankOverrides,
+  isEssayQuestion,
+  parseOverrideScore,
+} from "../../../../lib/gradingCore";
 
 export interface ExportExcelParams {
   monitorRoom: any;
@@ -211,7 +219,7 @@ export function exportRecapExcel({ monitorRoom, students, attempts, monitorQuest
 
   const COL_WIDTHS = [
     { wch: 4 }, { wch: 15 }, { wch: 30 }, { wch: 12 }, { wch: 22 },
-    { wch: 10 }, { wch: 8 },
+    { wch: 11 }, { wch: 8 }, { wch: 13 }, { wch: 16 }, // Durasi, Submit, Sisa Waktu, Pelanggaran
     { wch: 14 }, { wch: 8 }, { wch: 8 }, // Objektif: Jumlah Benar, 100%, 60%
     { wch: 14 }, { wch: 8 }, // Subjektif: Jumlah Benar, 40%
     { wch: 8 } // Nilai
@@ -242,11 +250,11 @@ export function exportRecapExcel({ monitorRoom, students, attempts, monitorQuest
   const classesArray = Array.from(new Set(filteredStudents.map(s => s.className))).sort();
   const buildSheet = (groupStudents: any[], sheetName: string) => {
     const headerRow1 = [
-      "No", terminology.id, "Nama", terminology.class, "Login", "Durasi", "Submit",
+      "No", terminology.id, "Nama", terminology.class, "Login", "Durasi", "Submit", "Sisa Waktu", "Pelanggaran",
       "Objektif", "", "", "Subjektif", "", "Nilai"
     ];
     const headerRow2 = [
-      "", "", "", "", "", "", "",
+      "", "", "", "", "", "", "", "", "",
       "Jumlah Benar", "100%", "60%", "Jumlah Benar", "40%", ""
     ];
 
@@ -269,73 +277,41 @@ export function exportRecapExcel({ monitorRoom, students, attempts, monitorQuest
       { s: { r: 0, c: 4 }, e: { r: 1, c: 4 } },
       { s: { r: 0, c: 5 }, e: { r: 1, c: 5 } },
       { s: { r: 0, c: 6 }, e: { r: 1, c: 6 } },
-      { s: { r: 0, c: 7 }, e: { r: 0, c: 9 } },
-      { s: { r: 0, c: 10 }, e: { r: 0, c: 11 } },
-      { s: { r: 0, c: 12 }, e: { r: 1, c: 12 } }
+      { s: { r: 0, c: 7 }, e: { r: 1, c: 7 } },
+      { s: { r: 0, c: 8 }, e: { r: 1, c: 8 } },
+      { s: { r: 0, c: 9 }, e: { r: 0, c: 11 } },
+      { s: { r: 0, c: 12 }, e: { r: 0, c: 13 } },
+      { s: { r: 0, c: 14 }, e: { r: 1, c: 14 } }
     ];
 
     monitorQuestions.forEach((_, i) => {
-      merges.push({ s: { r: 0, c: 13 + i }, e: { r: 1, c: 13 + i } });
+      merges.push({ s: { r: 0, c: 15 + i }, e: { r: 1, c: 15 + i } });
     });
 
     groupStudents.forEach((std, idx) => {
       const atts = attempts.filter(a => a.studentId === std.id || a.student_id === std.id);
       const att = atts.sort((ax, bx) => new Date(bx.created).getTime() - new Date(ax.created).getTime())[0];
       const answers = att?.answers || {};
-      // Merge overrides from both field and answers.__overrides__ backup
-      const rawOverrides = typeof att?.overrides === 'string' ? JSON.parse(att.overrides) : (att?.overrides || {});
-      const answersOverrides = (answers as any)?.__overrides__ || {};
-      const overrides: Record<string, boolean> = { ...answersOverrides, ...rawOverrides };
-
+      const overrides = extractOverrides(att);
       const targetQuestions = getTargetQuestions(monitorQuestions, answers, monitorRoom?.max_questions);
 
-      // Calculate scores per category
-      let objCorrect = 0, objTotal = 0, essCorrect = 0, essTotal = 0;
-      targetQuestions.forEach((q: any) => {
-        const type = q.type || q.field || "pilihan_ganda";
-        const isEssay = type === "uraian";
-        const s = computeQuestionScore(q, answers[q.id], overrides);
-        if (isEssay) { essTotal++; essCorrect += s; }
-        else { objTotal++; objCorrect += s; }
-      });
-      objCorrect = Math.min(objCorrect, objTotal);
-      const displayObjCorrect = Number.isInteger(objCorrect) ? objCorrect : (Math.round(objCorrect * 10) / 10);
+      const totals = calculateAttemptTotals(targetQuestions, answers, overrides);
+      const { objCorrect, essCorrect, essTotal, objScore, essScore, essGraded, finalScore } = totals;
+      let objTotal = totals.objTotal;
+      const displayObjCorrect = Number.isInteger(objCorrect) ? objCorrect : (Math.round(objCorrect * 100) / 100);
 
       if (objTotal === 0 && essTotal === 0) {
         const maxQ = monitorRoom?.max_questions && monitorRoom.max_questions > 0
           ? monitorRoom.max_questions
-          : monitorQuestions.filter((q: any) => q.type !== "uraian").length;
+          : monitorQuestions.filter((q: any) => !isEssayQuestion(q)).length;
         objTotal = maxQ;
       }
 
-      const objScore = objTotal > 0 ? Math.round((objCorrect / objTotal) * 100) : 0;
-      const essScore = essTotal > 0 ? Math.round((essCorrect / essTotal) * 100) : 0;
-      let finalScore = att?.score || 0;
-      if (att?.status === "finished" && finalScore === 0) {
-        finalScore = getLiveScore(answers, overrides);
-      }
-      if (!finalScore) {
-        finalScore = essTotal === 0 ? objScore : Math.round(objScore * 0.6 + essScore * 0.4);
-      }
-
-      // Calculate duration
-      let durationStr = "-";
       const loginTime = att?.startedAt || att?.startTime || att?.created;
-      if (loginTime) {
-        const startMs = new Date(loginTime).getTime();
-        const endMs = att?.submitTime ? new Date(att.submitTime).getTime() :
-          (att?.submittedAt ? new Date(att.submittedAt).getTime() :
-            (att?.status === "finished" ? new Date(att.updated || att.created).getTime() : Date.now()));
-        const diffMs = Math.max(0, endMs - startMs);
-        const dHrs = Math.floor(diffMs / (1000 * 60 * 60));
-        const dMins = Math.floor((diffMs % (1000 * 60 * 60)) / (1000 * 60));
-        const dSecs = Math.floor((diffMs % (1000 * 60)) / 1000);
-        durationStr = dHrs > 0
-          ? `${dHrs}j ${dMins}m ${dSecs}d`
-          : `${dMins}m ${dSecs}d`;
-      }
-
-      const essGraded = Object.keys(overrides).filter(k => { const q = targetQuestions.find((x: any) => x.id === k); return q && (q.type === "uraian"); }).length;
+      const durationStr = formatUsedExcel(att, monitorRoom);
+      const remainingStr = formatRemainingExcel(att, monitorRoom);
+      const cheatVal = formatCheatExcelLabel(att);
+      const hasCheat = (att?.cheatCount || 0) > 0;
 
       const finalVal = Math.round(finalScore) || 0;
       const ri = idx + 3;
@@ -348,22 +324,25 @@ export function exportRecapExcel({ monitorRoom, students, attempts, monitorQuest
         { v: loginTime ? new Date(loginTime).toLocaleString("id-ID", { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' }) : "-", s: STYLES.cellCenter },
         { v: durationStr, s: STYLES.cellCenter },
         { v: att?.submitTime ? new Date(att.submitTime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : (att?.submittedAt ? new Date(att.submittedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : (att?.status === "finished" ? "Selesai" : (att ? "Proses" : "-"))), s: STYLES.cellCenter },
+        { v: remainingStr, s: STYLES.cellCenter },
+        { v: cheatVal, s: hasCheat ? STYLES.wrong : STYLES.cellCenter },
         { t: "s", v: `${displayObjCorrect}/${objTotal}`, z: "@", s: STYLES.cellCenter },
         { t: "n", v: Number(objScore), s: getFinalScoreStyle(objScore) },
-        { t: "n", v: Math.round(objScore * 0.6), f: `ROUND(I${ri}*0.6,0)`, s: STYLES.cellCenter },
+        { t: "n", v: Math.round(objScore * 0.6), f: `ROUND(K${ri}*0.6,0)`, s: STYLES.cellCenter },
         essTotal > 0 ? (
           essGraded < essTotal ?
             { t: "s", v: `${essGraded}/${essTotal} dinilai`, s: STYLES.cellCenter } :
             { t: "s", v: `${essCorrect}/${essTotal}`, z: "@", s: STYLES.cellCenter }
         ) : { t: "s", v: "-", s: STYLES.cellCenter },
         { t: "n", v: essTotal > 0 ? Math.round(essScore * 0.4) : 0, s: STYLES.cellCenter },
-        { t: "n", v: finalVal, f: essTotal > 0 ? `ROUND(J${ri}+L${ri},0)` : `I${ri}`, s: getFinalScoreStyle(finalVal) }
+        { t: "n", v: finalVal, f: essTotal > 0 ? `ROUND(L${ri}+N${ri},0)` : `K${ri}`, s: getFinalScoreStyle(finalVal) }
       ];
 
       monitorQuestions.forEach(q => {
         const isQuestionAssigned = targetQuestions.some((tq: any) => tq.id === q.id);
         const ans = answers[q.id];
-        const isOverridden = overrides[q.id] !== undefined;
+        const hasBlankOvr = Object.keys(getBlankOverrides(overrides, q.id)).length > 0;
+        const isOverridden = parseOverrideScore(overrides[q.id]) !== null || hasBlankOvr;
         const display = isOverridden ? `${formatAnswer(q, ans)} ✓` : formatAnswer(q, ans);
 
         let cellStyle = STYLES.unansweredWhite;
@@ -522,6 +501,12 @@ export function exportEssayExcel({ monitorRoom, students, attempts, monitorQuest
       font: { color: { rgb: "FFFFFF" }, bold: true, sz: 10 },
       alignment: { horizontal: "center", vertical: "center", wrapText: true },
       border: { top: { style: "thin" }, bottom: { style: "thin" }, left: { style: "thin" }, right: { style: "thin" } }
+    },
+    partial: {
+      fill: { patternType: "solid", fgColor: { rgb: "FEF3C7" } },
+      font: { color: { rgb: "B45309" }, bold: true },
+      alignment: { horizontal: "center", vertical: "center" },
+      border: { top: { style: "thin" }, bottom: { style: "thin" }, left: { style: "thin" }, right: { style: "thin" } }
     }
   };
 
@@ -616,12 +601,10 @@ export function exportEssayExcel({ monitorRoom, students, attempts, monitorQuest
       const atts = attempts.filter(a => a.studentId === std.id || a.student_id === std.id);
       const att = atts.sort((ax, bx) => new Date(bx.created).getTime() - new Date(ax.created).getTime())[0];
       const answers = att?.answers || {};
-      const rawOverrides = typeof att?.overrides === 'string' ? JSON.parse(att.overrides) : (att?.overrides || {});
-      const answersOverrides = (answers as any)?.__overrides__ || {};
-      const overrides: Record<string, boolean> = { ...answersOverrides, ...rawOverrides };
+      const overrides = extractOverrides(att);
 
-      // Calculate essay score for this student
-      const essayCorrectCount = essayQuestions.filter(q => checkAns(q, answers[q.id], overrides)).length;
+      // Calculate essay score for this student (supports fractional scores 0..1)
+      const essayCorrectCount = essayQuestions.reduce((acc, q) => acc + computeQuestionScore(q, answers[q.id], overrides), 0);
       const essayTotal = essayQuestions.length;
       const essayScoreRaw = att ? Math.round((essayCorrectCount / essayTotal) * 100) : null;
       // Weighted contribution = essayScore * 40%
@@ -647,8 +630,9 @@ export function exportEssayExcel({ monitorRoom, students, attempts, monitorQuest
 
       essayQuestions.forEach(q => {
         const ans = answers[q.id];
-        const isOverridden = overrides[q.id] !== undefined;
-        const isCorrect = checkAns(q, ans, overrides);
+        const ovrScore = parseOverrideScore(overrides[q.id]);
+        const isOverridden = ovrScore !== null;
+        const qScore = computeQuestionScore(q, ans, overrides);
         const fullAnsText = formatAnswerFull(ans);
 
         row.push({ v: fullAnsText, s: STYLES.cell });
@@ -657,12 +641,20 @@ export function exportEssayExcel({ monitorRoom, students, attempts, monitorQuest
         let cellStyle = STYLES.neutral;
 
         if (isOverridden) {
-          statusVal = isCorrect ? "Benar" : "Salah";
-          cellStyle = isCorrect ? STYLES.correct : STYLES.wrong;
+          if (qScore >= 1) {
+            statusVal = "Benar";
+            cellStyle = STYLES.correct;
+          } else if (qScore > 0) {
+            statusVal = `Parsial (${Math.round(qScore * 100)}%)`;
+            cellStyle = STYLES.partial;
+          } else {
+            statusVal = "Salah";
+            cellStyle = STYLES.wrong;
+          }
         } else if (ans) {
           if (q.type === "isian_singkat") {
-            statusVal = isCorrect ? "Benar" : "Salah";
-            cellStyle = isCorrect ? STYLES.correct : STYLES.wrong;
+            statusVal = qScore >= 1 ? "Benar" : "Salah";
+            cellStyle = qScore >= 1 ? STYLES.correct : STYLES.wrong;
           } else {
             statusVal = "Belum Dinilai";
             cellStyle = STYLES.neutral;

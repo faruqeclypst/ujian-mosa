@@ -1,5 +1,14 @@
 import JSZip from "jszip";
 import * as XLSX from "xlsx-js-style";
+import { formatCheatExcelLabel, formatRemainingExcel, formatUsedExcel } from "./attemptMetrics";
+import {
+  calculateAttemptTotals,
+  computeQuestionScore,
+  extractOverrides,
+  getBlankOverrides,
+  isEssayQuestion,
+  parseOverrideScore,
+} from "./gradingCore";
 
 // 🛡️ Fuzzy Match Helper for Short Answers
 export const getSafeSheetName = (wb: any, rawName: string): string => {
@@ -20,183 +29,19 @@ export const getSafeSheetName = (wb: any, rawName: string): string => {
   return finalName;
 };
 
-const isFuzzyMatch = (studentAns: any, correctKey: string) => {
-  if (typeof studentAns !== "string" || !correctKey) return false;
-  const stripHtml = (s: string) => s.replace(/<[^>]*>/g, '');
-  const sAns = stripHtml(studentAns).trim().toLowerCase().replace(/[^a-z0-9]/g, "");
-  const cKey = stripHtml(correctKey).trim().toLowerCase().replace(/[^a-z0-9]/g, "");
-  if (sAns === cKey) return true;
-  if (!sAns || !cKey) return false;
-  if (sAns.includes(cKey) || cKey.includes(sAns)) return true;
-  if (cKey.length < 3) return sAns === cKey;
-  const distance = (a: string, b: string) => {
-    const matrix = Array(b.length + 1).fill(null).map(() => Array(a.length + 1).fill(null));
-    for (let i = 0; i <= a.length; i++) matrix[0][i] = i;
-    for (let j = 0; j <= b.length; j++) matrix[j][0] = j;
-    for (let j = 1; j <= b.length; j++) {
-      for (let i = 1; i <= a.length; i++) {
-        const cost = a[i - 1] === b[j - 1] ? 0 : 1;
-        matrix[j][i] = Math.min(matrix[j][i - 1] + 1, matrix[j - 1][i] + 1, matrix[j - 1][i - 1] + cost);
-      }
-    }
-    return matrix[b.length][a.length];
-  };
-  const dist = distance(sAns, cKey);
-  const maxLen = Math.max(sAns.length, cKey.length);
-  const maxAllowed = maxLen > 10 ? 3 : (maxLen > 6 ? 2 : (maxLen >= 4 ? 1 : 0));
-  return dist <= maxAllowed;
+const checkAns = (q: any, studentAns: any, overrides?: Record<string, any>): number => {
+  return computeQuestionScore(q, studentAns, overrides);
 };
 
-// Helper for answer comparison and proportional scoring (all types)
-const checkAns = (q: any, studentAns: any, overrides?: Record<string, boolean>): number => {
-  if (overrides && overrides[q.id] !== undefined) return overrides[q.id] ? 1 : 0;
-  if (studentAns === undefined || studentAns === null) return 0;
-  const type = q.type || q.field || "pilihan_ganda";
-
-  if (type === "pilihan_ganda") {
-    const ck = Object.keys(q.choices || {}).find(k => k.toLowerCase() === String(studentAns).toLowerCase());
-    return ck && q.choices[ck].isCorrect === true ? 1 : 0;
-  }
-  if (type === "benar_salah") {
-    const sts = q.statements || q.choices?.statements || [];
-    if (sts.length > 0) {
-      let stCorrect = 0;
-      sts.forEach((st: any) => {
-        const expected = (st.answer || "benar").toLowerCase();
-        const given = (studentAns?.[st.id] || "").toLowerCase();
-        if (given === expected) stCorrect++;
-      });
-      return sts.length > 0 ? stCorrect / sts.length : 0;
-    } else {
-      const ck = Object.keys(q.choices || {}).find(k => k.toLowerCase() === String(studentAns).toLowerCase());
-      return ck && q.choices[ck].isCorrect === true ? 1 : 0;
-    }
-  }
-  if (type === "pilihan_ganda_kompleks") {
-    const correctKeys = Object.keys(q.choices || {}).filter(k => q.choices[k].isCorrect).map(k => k.toLowerCase());
-    const studentKeys = Array.isArray(studentAns) ? studentAns.map((k: any) => String(k).toLowerCase()) : [];
-    const correctChosen = studentKeys.filter(k => correctKeys.includes(k));
-    const wrongChosen = studentKeys.filter(k => !correctKeys.includes(k));
-    return correctKeys.length > 0 ? Math.max(0, correctChosen.length - wrongChosen.length) / correctKeys.length : 0;
-  }
-  if (type === "isian_singkat") {
-    return isFuzzyMatch(studentAns, q.answerKey) ? 1 : 0;
-  }
-  if (type === "urutkan" || type === "drag_drop") {
-    const co = (q.items || []).map((it: any) => it.id);
-    return Array.isArray(studentAns) && studentAns.length === co.length && studentAns.every((v: any, i: number) => v === co[i]) ? 1 : 0;
-  }
-  if (type === "menjodohkan") {
-    const pairs = q.pairs || [];
-    return pairs.length > 0 && pairs.every((p: any) => studentAns[p.id] === p.right) ? 1 : 0;
-  }
-  if (type === "klasifikasi" || type === "matriks") {
-    const stmts = q.statements || q.choices?.statements || [];
-    if (Array.isArray(stmts) && stmts.length > 0 && typeof studentAns === "object" && studentAns !== null && !Array.isArray(studentAns)) {
-      let kCorr = 0;
-      stmts.forEach((st: any) => {
-        const sid = String(st.id ?? "");
-        if (!sid) return;
-        if (String(studentAns[sid] ?? "") === String(st.answer ?? "")) kCorr++;
-      });
-      return kCorr / stmts.length;
-    }
-    return 0;
-  }
-  if (type === "isian_rumpang" || type === "cloze") {
-    const blanks = q.blanks || q.choices?.blanks || [];
-    if (Array.isArray(blanks) && blanks.length > 0 && typeof studentAns === "object" && studentAns !== null && !Array.isArray(studentAns)) {
-      let bCorr = 0;
-      blanks.forEach((bl: any) => {
-        const bid = String(bl.id ?? "");
-        if (!bid) return;
-        let given = String(studentAns[bid] ?? "").trim();
-        const cs = bl.caseSensitive === true;
-        if (!cs) given = given.toLowerCase();
-        if (!given) return;
-        const acc = Array.isArray(bl.answers) ? bl.answers : (bl.answers != null ? [bl.answers] : []);
-        for (const a of acc) {
-          let exp = String(a ?? "").trim();
-          if (!cs) exp = exp.toLowerCase();
-          if (exp && given === exp) { bCorr++; return; }
-        }
-      });
-      return bCorr / blanks.length;
-    }
-    return 0;
-  }
-  if (type === "hotspot") {
-    const areas = q.areas || q.choices?.areas || [];
-    if (!Array.isArray(areas) || areas.length === 0) return 0;
-    const inArea = (px: number, py: number, ar: any) => {
-      const ax = Number(ar.x), ay = Number(ar.y), aw = Number(ar.w), ah = Number(ar.h);
-      if (isNaN(ax) || isNaN(ay) || isNaN(aw) || isNaN(ah)) return false;
-      return px >= ax && px <= ax + aw && py >= ay && py <= ay + ah;
-    };
-    const hmode = String(q.mode || q.choices?.mode || "any").toLowerCase();
-    if (hmode === "all") {
-      const pts = Array.isArray(studentAns) ? studentAns : [];
-      let hit = 0;
-      areas.forEach((ar: any) => {
-        for (const pt of pts) {
-          const px = Number(pt?.x), py = Number(pt?.y);
-          if (!isNaN(px) && !isNaN(py) && inArea(px, py, ar || {})) { hit++; break; }
-        }
-      });
-      return hit / areas.length;
-    } else {
-      let hx = NaN, hy = NaN;
-      if (studentAns !== null && typeof studentAns === "object" && !Array.isArray(studentAns)) {
-        hx = Number(studentAns.x); hy = Number(studentAns.y);
-      }
-      if (isNaN(hx) || isNaN(hy)) return 0;
-      for (const ar of areas) {
-        if (inArea(hx, hy, ar || {})) return 1;
-      }
-      return 0;
-    }
-  }
-  return 0;
-};
-
-// 📝 Real-time Live Score Calculator (Weighted: objective + essay)
-const getLiveScore = (sisAnswers: Record<string, any>, monitorQuestions: any[], attOverrides: Record<string, boolean> = {}) => {
+// Real-time Live Score Calculator (Weighted: objective + essay)
+const getLiveScore = (sisAnswers: Record<string, any>, monitorQuestions: any[], attOverrides: Record<string, any> = {}) => {
   if (!sisAnswers || monitorQuestions.length === 0) return 0;
-
-  // Fallback: read overrides from answers.__overrides__ if attOverrides is empty
   const overrides = Object.keys(attOverrides).length > 0 ? attOverrides : ((sisAnswers as any)?.__overrides__ || {});
   const studentOrder = (sisAnswers as any)?.__order__ || (sisAnswers as any)?.__meta?.questionOrder;
   const targetQuestions = Array.isArray(studentOrder) && studentOrder.length > 0
     ? monitorQuestions.filter((q: any) => studentOrder.includes(q.id))
     : monitorQuestions;
-
-  let objectiveCorrect = 0;
-  let objectiveTotal = 0;
-  let essayCorrect = 0;
-  let essayTotal = 0;
-
-  targetQuestions.forEach((q: any) => {
-    const type = q.type || "pilihan_ganda";
-    const isEssay = type === "uraian";
-    const itemScore = checkAns(q, sisAnswers[q.id], overrides);
-
-    if (isEssay) {
-      essayTotal++;
-      essayCorrect += itemScore;
-    } else {
-      objectiveTotal++;
-      objectiveCorrect += itemScore;
-    }
-  });
-
-  // Weighted final score: 60% objektif, 40% essay (jika ada essay)
-  if (essayTotal === 0) {
-    return objectiveTotal > 0 ? Math.round((objectiveCorrect / objectiveTotal) * 100) : 0;
-  }
-
-  const objScore = objectiveTotal > 0 ? (objectiveCorrect / objectiveTotal) * 100 : 0;
-  const essScore = essayTotal > 0 ? (essayCorrect / essayTotal) * 100 : 0;
-  return Math.round(objScore * 0.6 + essScore * 0.4);
+  return calculateAttemptTotals(targetQuestions, sisAnswers, overrides).finalScore;
 };
 
 // Helper: format answer for display in Excel
@@ -478,7 +323,7 @@ export async function exportActiveRoomsToZip({
 
     const COL_WIDTHS = [
       { wch: 4 }, { wch: 15 }, { wch: 30 }, { wch: 12 }, { wch: 22 },
-      { wch: 10 }, { wch: 8 },
+      { wch: 11 }, { wch: 8 }, { wch: 13 }, { wch: 16 }, // Durasi, Submit, Sisa Waktu, Pelanggaran
       { wch: 14 }, { wch: 8 }, { wch: 8 }, // Objektif: Jumlah Benar, 100%, 60%
       { wch: 14 }, { wch: 8 }, // Subjektif: Jumlah Benar, 40%
       { wch: 8 } // Nilai
@@ -505,11 +350,11 @@ export async function exportActiveRoomsToZip({
 
     const buildSheet = (groupStudents: any[], sheetName: string) => {
       const headerRow1 = [
-        "No", terminology.id, "Nama", terminology.class, "Login", "Durasi", "Submit",
+        "No", terminology.id, "Nama", terminology.class, "Login", "Durasi", "Submit", "Sisa Waktu", "Pelanggaran",
         "Objektif", "", "", "Subjektif", "", "Nilai"
       ];
       const headerRow2 = [
-        "", "", "", "", "", "", "",
+        "", "", "", "", "", "", "", "", "",
         "Jumlah Benar", "100%", "60%", "Jumlah Benar", "40%", ""
       ];
 
@@ -532,22 +377,22 @@ export async function exportActiveRoomsToZip({
         { s: { r: 0, c: 4 }, e: { r: 1, c: 4 } },
         { s: { r: 0, c: 5 }, e: { r: 1, c: 5 } },
         { s: { r: 0, c: 6 }, e: { r: 1, c: 6 } },
-        { s: { r: 0, c: 7 }, e: { r: 0, c: 9 } },
-        { s: { r: 0, c: 10 }, e: { r: 0, c: 11 } },
-        { s: { r: 0, c: 12 }, e: { r: 1, c: 12 } }
+        { s: { r: 0, c: 7 }, e: { r: 1, c: 7 } },
+        { s: { r: 0, c: 8 }, e: { r: 1, c: 8 } },
+        { s: { r: 0, c: 9 }, e: { r: 0, c: 11 } },
+        { s: { r: 0, c: 12 }, e: { r: 0, c: 13 } },
+        { s: { r: 0, c: 14 }, e: { r: 1, c: 14 } }
       ];
 
       monitorQuestions.forEach((_: any, i: number) => {
-        merges.push({ s: { r: 0, c: 13 + i }, e: { r: 1, c: 13 + i } });
+        merges.push({ s: { r: 0, c: 15 + i }, e: { r: 1, c: 15 + i } });
       });
 
       groupStudents.forEach((std: any, idx: number) => {
         const atts = attempts.filter(a => a.studentId === std.id || a.student_id === std.id);
         const att = atts.sort((ax, bx) => new Date(bx.created).getTime() - new Date(ax.created).getTime())[0];
         const answers = att?.answers || {};
-        const rawOverrides = typeof att?.overrides === 'string' ? JSON.parse(att.overrides) : (att?.overrides || {});
-        const answersOverrides = (answers as any)?.__overrides__ || {};
-        const overrides: Record<string, boolean> = { ...answersOverrides, ...rawOverrides };
+        const overrides = extractOverrides(att);
 
         const studentOrder = (answers as any)?.__order__ || (answers as any)?.__meta?.questionOrder;
         const targetQuestions = Array.isArray(studentOrder) && studentOrder.length > 0
@@ -556,49 +401,21 @@ export async function exportActiveRoomsToZip({
               ? monitorQuestions.slice(0, room.max_questions)
               : monitorQuestions);
 
-        let objCorrect = 0, objTotal = 0, essCorrect = 0, essTotal = 0;
-        targetQuestions.forEach((q: any) => {
-          const type = q.type || "pilihan_ganda";
-          const isEssay = type === "uraian";
-          const ic = checkAns(q, answers[q.id], overrides);
-          if (isEssay) { essTotal++; if (ic) essCorrect++; }
-          else { objTotal++; if (ic) objCorrect++; }
-        });
+        const totals = calculateAttemptTotals(targetQuestions, answers, overrides);
+        let { objCorrect, objTotal, essCorrect, essTotal, objScore, essScore, essGraded, finalScore } = totals;
 
         if (objTotal === 0 && essTotal === 0) {
           const maxQ = room?.max_questions && room.max_questions > 0
             ? room.max_questions
-            : monitorQuestions.filter((q: any) => q.type !== "uraian").length;
+            : monitorQuestions.filter((q: any) => !isEssayQuestion(q)).length;
           objTotal = maxQ;
         }
 
-        const objScore = objTotal > 0 ? Math.round((objCorrect / objTotal) * 100) : 0;
-        const essScore = essTotal > 0 ? Math.round((essCorrect / essTotal) * 100) : 0;
-        let finalScore = att?.score || 0;
-        if (att?.status === "finished" && finalScore === 0) {
-          finalScore = getLiveScore(answers, monitorQuestions, overrides);
-        }
-        if (!finalScore) {
-          finalScore = essTotal === 0 ? objScore : Math.round(objScore * 0.6 + essScore * 0.4);
-        }
-
-        let durationStr = "-";
         const loginTime = att?.startedAt || att?.startTime || att?.created;
-        if (loginTime) {
-          const startMs = new Date(loginTime).getTime();
-          const endMs = att?.submitTime ? new Date(att.submitTime).getTime() :
-            (att?.submittedAt ? new Date(att.submittedAt).getTime() :
-              (att?.status === "finished" ? new Date(att.updated || att.created).getTime() : Date.now()));
-          const diffMs = Math.max(0, endMs - startMs);
-          const dHrs = Math.floor(diffMs / (1000 * 60 * 60));
-          const dMins = Math.floor((diffMs % (1000 * 60 * 60)) / (1000 * 60));
-          const dSecs = Math.floor((diffMs % (1000 * 60)) / 1000);
-          durationStr = dHrs > 0
-            ? `${dHrs}j ${dMins}m ${dSecs}d`
-            : `${dMins}m ${dSecs}d`;
-        }
-
-        const essGraded = Object.keys(overrides).filter(k => { const q = targetQuestions.find((x: any) => x.id === k); return q && (q.type === "uraian"); }).length;
+        const durationStr = formatUsedExcel(att, room);
+        const remainingStr = formatRemainingExcel(att, room);
+        const cheatVal = formatCheatExcelLabel(att);
+        const hasCheat = (att?.cheatCount || 0) > 0;
 
         const finalVal = Math.round(finalScore) || 0;
         const ri = idx + 3;
@@ -611,22 +428,25 @@ export async function exportActiveRoomsToZip({
           { v: loginTime ? new Date(loginTime).toLocaleString("id-ID", { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' }) : "-", s: STYLES.cellCenter },
           { v: durationStr, s: STYLES.cellCenter },
           { v: att?.submitTime ? new Date(att.submitTime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : (att?.submittedAt ? new Date(att.submittedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : (att?.status === "finished" ? "Selesai" : (att ? "Proses" : "-"))), s: STYLES.cellCenter },
+          { v: remainingStr, s: STYLES.cellCenter },
+          { v: cheatVal, s: hasCheat ? STYLES.wrong : STYLES.cellCenter },
           { t: "s", v: `${Number(objCorrect.toFixed(1))}/${objTotal}`, z: "@", s: STYLES.cellCenter },
           { t: "n", v: Number(objScore), s: getFinalScoreStyle(objScore) },
-          { t: "n", v: Math.round(objScore * 0.6), f: `ROUND(I${ri}*0.6,0)`, s: STYLES.cellCenter },
+          { t: "n", v: Math.round(objScore * 0.6), f: `ROUND(K${ri}*0.6,0)`, s: STYLES.cellCenter },
           essTotal > 0 ? (
             essGraded < essTotal ?
               { t: "s", v: `${essGraded}/${essTotal} dinilai`, s: STYLES.cellCenter } :
               { t: "s", v: `${essCorrect}/${essTotal}`, z: "@", s: STYLES.cellCenter }
           ) : { t: "s", v: "-", s: STYLES.cellCenter },
           { t: "n", v: essTotal > 0 ? Math.round(essScore * 0.4) : 0, s: STYLES.cellCenter },
-          { t: "n", v: finalVal, f: essTotal > 0 ? `ROUND(J${ri}+L${ri},0)` : `I${ri}`, s: getFinalScoreStyle(finalVal) }
+          { t: "n", v: finalVal, f: essTotal > 0 ? `ROUND(L${ri}+N${ri},0)` : `K${ri}`, s: getFinalScoreStyle(finalVal) }
         ];
 
         monitorQuestions.forEach((q: any) => {
           const isQuestionAssigned = targetQuestions.some((tq: any) => tq.id === q.id);
           const ans = answers[q.id];
-          const isOverridden = overrides[q.id] !== undefined;
+          const hasBlankOvr = Object.keys(getBlankOverrides(overrides, q.id)).length > 0;
+          const isOverridden = parseOverrideScore(overrides[q.id]) !== null || hasBlankOvr;
           const ansScore = checkAns(q, ans, overrides);
           const display = isOverridden ? `${formatAnswer(q, ans)} ✓` : formatAnswer(q, ans);
 

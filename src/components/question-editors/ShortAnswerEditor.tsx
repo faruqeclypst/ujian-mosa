@@ -15,13 +15,13 @@ export const ShortAnswerEditor: React.FC<ShortAnswerEditorProps> = ({
   return (
     <div className="space-y-2 bg-slate-50/50 dark:bg-slate-900/30 p-4 rounded-xl border border-slate-200 dark:border-slate-800">
       <label htmlFor="answerKey" className="text-sm font-semibold text-slate-700 dark:text-slate-300 block">
-        {type === "isian_singkat" ? "Kunci Jawaban Tepat" : "Pedoman / Contoh Jawaban Benar"}
+        {type === "isian_singkat" ? "Kunci Jawaban" : "Pedoman / Contoh Jawaban Benar"}
       </label>
       <Input
         id="answerKey"
         placeholder={
           type === "isian_singkat"
-            ? "Ketikkan kunci jawaban tepat..."
+            ? "Misal: membunuh, pembunuhan"
             : "Tulis contoh jawaban/pedoman penilaian di sini..."
         }
         value={answerKey}
@@ -29,8 +29,8 @@ export const ShortAnswerEditor: React.FC<ShortAnswerEditorProps> = ({
         className="bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-sm h-10 shadow-xs"
       />
       {type === "isian_singkat" && (
-        <p className="text-xs text-slate-500 dark:text-slate-400 italic">
-          * Siswa harus menjawab identik dengan teks di atas untuk memperoleh nilai otomatis.
+        <p className="text-xs text-slate-500 dark:text-slate-400">
+          Pisahkan dengan koma jika ada beberapa variasi jawaban yang diterima (mis. &ldquo;Soekarno, Ir. Soekarno&rdquo;). Tanda petik (&#39;) dan pecahan Unicode (½) dinormalisasi otomatis.
         </p>
       )}
       {type === "uraian" && (

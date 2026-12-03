@@ -13,6 +13,7 @@ import { Avatar, AvatarFallback, AvatarImage } from "../ui/avatar";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { cn } from "../../lib/utils";
+import { buildUnlockCheatPatch } from "../../lib/attemptMetrics";
 import ChangePasswordModal from "../dialogs/ChangePasswordModal";
 import AISettingsModal from "../dialogs/AISettingsModal";
 
@@ -171,9 +172,13 @@ const TopNavigation = () => {
   const handleUnlockStudent = async (attId: string) => {
     if (!pb) return;
     try {
-      await pb.collection('attempts').update(attId, {
-        status: "ongoing",
-      });
+      const fullAtt = await pb.collection('attempts').getOne(attId).catch(() =>
+        lockedAttempts.find(a => a.id === attId) || { id: attId }
+      );
+      await pb.collection('attempts').update(
+        attId,
+        buildUnlockCheatPatch(fullAtt, { newStatus: "ongoing", incrementUnlock: true })
+      );
     } catch (error) {
       console.error("Gagal membuka kunci student", error);
     }

@@ -1,5 +1,6 @@
 import * as XLSX from "xlsx-js-style";
 import type { StudentData, ClassData } from "../types/exam";
+import { formatCheatExcelLabel, formatRemainingExcel } from "./attemptMetrics";
 
 export const STUDENT_IMPORT_HEADERS = ["NISN", "Nama Siswa", "Gender (L/P)", "Nama Kelas"] as const;
 
@@ -453,6 +454,8 @@ export interface ExamScoreRow {
   finalScore: number | null;
   status: string;
   submittedAt: string;
+  remainingTime: string;
+  cheatSummary: string | number;
   essayGraded: number;
 }
 
@@ -536,7 +539,9 @@ export async function exportAllStudentScores(params: {
       status: att.status || "-",
       submittedAt: att.submittedAt
         ? new Date(att.submittedAt).toLocaleString("id-ID")
-        : "-",
+        : (att.submitTime ? new Date(att.submitTime).toLocaleString("id-ID") : "-"),
+      remainingTime: formatRemainingExcel(att, room),
+      cheatSummary: formatCheatExcelLabel(att),
       essayGraded: meta?.essayGraded ?? att.essayGraded ?? 0,
     });
   }
@@ -585,13 +590,13 @@ export async function exportAllStudentScores(params: {
     "Objektif", "", "",
     "Subjektif", "",
     "Nilai Akhir",
-    "Status", "Waktu Submit"
+    "Status", "Waktu Submit", "Sisa Waktu", "Pelanggaran"
   ];
   const headerRow2 = [
     "", "", "", "",
     "Jumlah Benar", "100%", "60%",
     "Jumlah Benar", "40%",
-    "", "", ""
+    "", "", "", "", ""
   ];
 
   const allData = [headerRow1, headerRow2, ...rows.map((r, idx) => {
@@ -613,7 +618,9 @@ export async function exportAllStudentScores(params: {
       { t: "n", v: r.essayTotal > 0 ? Math.round(r.essayScore * 0.4) : 0, s: CENTER_STYLE },
       { t: "n", v: r.finalScore ?? 0, f: r.essayTotal > 0 ? `ROUND(G${ri}+I${ri},0)` : `F${ri}`, s: scoreStyle(r.finalScore) || CENTER_STYLE },
       { t: "s", v: r.status, s: CENTER_STYLE },
-      { t: "s", v: r.submittedAt, s: CENTER_STYLE }
+      { t: "s", v: r.submittedAt, s: CENTER_STYLE },
+      { t: "s", v: r.remainingTime, s: CENTER_STYLE },
+      { t: typeof r.cheatSummary === "number" ? "n" : "s", v: r.cheatSummary, s: CENTER_STYLE }
     ];
   })];
 
@@ -634,14 +641,16 @@ export async function exportAllStudentScores(params: {
     { s: { r: 0, c: 7 }, e: { r: 0, c: 8 } }, // Subjektif (7 to 8)
     { s: { r: 0, c: 9 }, e: { r: 1, c: 9 } }, // Nilai Akhir
     { s: { r: 0, c: 10 }, e: { r: 1, c: 10 } }, // Status
-    { s: { r: 0, c: 11 }, e: { r: 1, c: 11 } } // Waktu Submit
+    { s: { r: 0, c: 11 }, e: { r: 1, c: 11 } }, // Waktu Submit
+    { s: { r: 0, c: 12 }, e: { r: 1, c: 12 } }, // Sisa Waktu
+    { s: { r: 0, c: 13 }, e: { r: 1, c: 13 } } // Pelanggaran
   ];
   wsAll["!merges"] = mergesAll;
   (wsAll as any)["!cols"] = [
     { wch: 16 }, { wch: 28 }, { wch: 16 }, { wch: 24 },
     { wch: 14 }, { wch: 8 }, { wch: 8 }, // Objektif: Jumlah Benar, 100%, 60%
     { wch: 14 }, { wch: 8 }, { wch: 12 }, // Subjektif: Jumlah Benar, 40%, Nilai Akhir
-    { wch: 12 }, { wch: 20 }
+    { wch: 12 }, { wch: 20 }, { wch: 14 }, { wch: 16 }
   ];
   XLSX.utils.book_append_sheet(wb, wsAll, `Semua Nilai`);
 
@@ -673,7 +682,9 @@ export async function exportAllStudentScores(params: {
       { s: { r: 0, c: 7 }, e: { r: 0, c: 8 } }, // Subjektif (7 to 8)
       { s: { r: 0, c: 9 }, e: { r: 1, c: 9 } }, // Nilai Akhir
       { s: { r: 0, c: 10 }, e: { r: 1, c: 10 } }, // Status
-      { s: { r: 0, c: 11 }, e: { r: 1, c: 11 } } // Waktu Submit
+      { s: { r: 0, c: 11 }, e: { r: 1, c: 11 } }, // Waktu Submit
+      { s: { r: 0, c: 12 }, e: { r: 1, c: 12 } }, // Sisa Waktu
+      { s: { r: 0, c: 13 }, e: { r: 1, c: 13 } } // Pelanggaran
     ];
 
     Object.keys(byRoom).sort().forEach(room => {
@@ -681,7 +692,7 @@ export async function exportAllStudentScores(params: {
       const showSeparator = room !== "-" && room !== "";
       if (showSeparator) {
         const sepIdx = sheetData.length;
-        mergesSubject.push({ s: { r: sepIdx, c: 0 }, e: { r: sepIdx, c: 11 } });
+        mergesSubject.push({ s: { r: sepIdx, c: 0 }, e: { r: sepIdx, c: 13 } });
         const sepStyle = {
           font: { bold: true, color: { rgb: "374151" } },
           fill: { patternType: "solid", fgColor: { rgb: "F3F4F6" } },
@@ -689,7 +700,7 @@ export async function exportAllStudentScores(params: {
         };
         sheetData.push([
           { t: "s", v: `— Ruang: ${room} —`, s: sepStyle },
-          ...Array(11).fill("")
+          ...Array(13).fill("")
         ]);
       }
       byRoom[room].forEach(r => {
@@ -711,7 +722,9 @@ export async function exportAllStudentScores(params: {
           { t: "n", v: r.essayTotal > 0 ? Math.round(r.essayScore * 0.4) : 0, s: CENTER_STYLE },
           { t: "n", v: r.finalScore ?? 0, f: r.essayTotal > 0 ? `ROUND(G${ri}+I${ri},0)` : `F${ri}`, s: scoreStyle(r.finalScore) || CENTER_STYLE },
           { t: "s", v: r.status, s: CENTER_STYLE },
-          { t: "s", v: r.submittedAt, s: CENTER_STYLE }
+          { t: "s", v: r.submittedAt, s: CENTER_STYLE },
+          { t: "s", v: r.remainingTime, s: CENTER_STYLE },
+          { t: typeof r.cheatSummary === "number" ? "n" : "s", v: r.cheatSummary, s: CENTER_STYLE }
         ]);
       });
     });
@@ -728,7 +741,7 @@ export async function exportAllStudentScores(params: {
       { wch: 16 }, { wch: 28 }, { wch: 16 }, { wch: 24 },
       { wch: 14 }, { wch: 8 }, { wch: 8 }, // Objektif: Jumlah Benar, 100%, 60%
       { wch: 14 }, { wch: 8 }, { wch: 12 }, // Subjektif: Jumlah Benar, 40%, Nilai Akhir
-      { wch: 12 }, { wch: 20 }
+      { wch: 12 }, { wch: 20 }, { wch: 14 }, { wch: 16 }
     ];
 
     const safeName = subject.replace(/[\\\/\?\*\[\]\:]/g, "").substring(0, 31) || "Sheet";

@@ -1,3 +1,13 @@
+import {
+  computeQuestionScore as computeQuestionScoreCore,
+  evaluateClozeBlanks,
+  getBlankOverrides,
+  getCanonicalQuestionType,
+  isShortAnswerMatch,
+  parseOverrideScore,
+  stripHtmlToPlain,
+} from "../../../../lib/gradingCore";
+
 export interface ExamRoomData {
   id: string;
   examId: string;
@@ -62,16 +72,8 @@ export const isFuzzyMatch = (studentAns: any, correctKey: string) => {
   return dist <= maxAllowed;
 };
 
-// Kecocokan PERSIS untuk isian singkat — mengikuti penilai resmi saat
-// submit (trim + lowercase, tanpa toleransi). isFuzzyMatch TIDAK boleh
-// dipakai untuk skor: toleransi typo/mengandung kata membuat nilai hasil
-// hitung ulang monitoring berbeda dari nilai resmi siswa.
 export const isExactShortAnswerMatch = (studentAns: any, correctKey: string): boolean => {
-  if (studentAns === null || studentAns === undefined || !correctKey) return false;
-  const stripHtml = (s: string) => s.replace(/<[^>]*>/g, '');
-  const given = stripHtml(String(studentAns)).trim().toLowerCase();
-  const expected = stripHtml(String(correctKey)).trim().toLowerCase();
-  return expected !== "" && given === expected;
+  return isShortAnswerMatch(studentAns, correctKey);
 };
 
 // Helper to get target questions for a student attempt
@@ -113,146 +115,13 @@ export const getTargetQuestions = (
   return allQuestions;
 };
 
-// Helper to compute question score (supports proportional scoring for complex multiple choice and true/false matrix)
-export const computeQuestionScore = (q: any, ans: any, overrides?: Record<string, boolean>): number => {
-  if (overrides && overrides[q.id] !== undefined) {
-    return overrides[q.id] ? 1 : 0;
-  }
-  if (ans === undefined || ans === null) return 0;
-  const type = q.type || q.field || "pilihan_ganda";
-
-  if (type === "pilihan_ganda" || type === "multiple_choice") {
-    const ck = Object.keys(q.choices || {}).find(k => k.toLowerCase() === String(ans).toLowerCase());
-    return ck && q.choices[ck]?.isCorrect === true ? 1 : 0;
-  }
-
-  if (type === "benar_salah" || type === "true_false") {
-    const sts = q.statements || (q.choices && q.choices.statements);
-    if (Array.isArray(sts) && sts.length > 0) {
-      if (typeof ans !== "object" || ans === null || Array.isArray(ans)) return 0;
-      let stCorrect = 0;
-      sts.forEach((st: any, idx: number) => {
-        const expected = (st.answer || "benar").toLowerCase();
-        const userRaw = ans[st.id] !== undefined
-          ? ans[st.id]
-          : (ans[String(idx + 1)] !== undefined
-              ? ans[String(idx + 1)]
-              : (ans[String(idx)] !== undefined ? ans[String(idx)] : ""));
-        const given = String(userRaw || "").toLowerCase();
-        if (given === expected) stCorrect++;
-      });
-      return sts.length > 0 ? stCorrect / sts.length : 0;
-    } else {
-      const ck = Object.keys(q.choices || {}).find(k => k.toLowerCase() === String(ans).toLowerCase());
-      return ck && q.choices[ck]?.isCorrect === true ? 1 : 0;
-    }
-  }
-
-  if (type === "pilihan_ganda_kompleks" || type === "complex_choice" || type === "complex_multiple_choice") {
-    const correctKeys = Object.keys(q.choices || {}).filter(k => q.choices[k]?.isCorrect).map(k => k.toLowerCase());
-    const studentKeys = Array.isArray(ans)
-      ? ans.map((k: any) => String(k).toLowerCase().trim())
-      : typeof ans === "string" && ans.trim().length > 0
-        ? ans.split(",").map((k: any) => k.toLowerCase().trim())
-        : [];
-    if (studentKeys.length === 0 || correctKeys.length === 0) return 0;
-    const correctChosen = studentKeys.filter(k => correctKeys.includes(k));
-    const wrongChosen = studentKeys.filter(k => !correctKeys.includes(k));
-    return Math.max(0, correctChosen.length - wrongChosen.length) / correctKeys.length;
-  }
-
-  if (type === "isian_singkat" || type === "short_answer") {
-    return isExactShortAnswerMatch(ans, q.answerKey) ? 1 : 0;
-  }
-
-  if (type === "urutkan" || type === "drag_drop" || type === "ordering" || type === "sequence") {
-    const co = (q.items || []).map((it: any) => it.id);
-    return Array.isArray(ans) && ans.length === co.length && ans.every((v: any, i: number) => v === co[i]) ? 1 : 0;
-  }
-
-  if (type === "menjodohkan" || type === "matching") {
-    const pairs = q.pairs || [];
-    if (pairs.length > 0 && typeof ans === "object" && ans !== null) {
-      const correctCount = pairs.filter((p: any) => ans[p.id] === p.right).length;
-      return correctCount / pairs.length;
-    }
-    return 0;
-  }
-
-  if (type === "klasifikasi" || type === "matriks") {
-    const stmts = q.statements || (q.choices && q.choices.statements) || [];
-    if (Array.isArray(stmts) && stmts.length > 0 && typeof ans === "object" && ans !== null && !Array.isArray(ans)) {
-      let kCorr = 0;
-      for (const st of stmts) {
-        const sid = String(st.id ?? "");
-        if (!sid) continue;
-        if (String(ans[sid] ?? "") === String(st.answer ?? "")) kCorr++;
-      }
-      return kCorr / stmts.length;
-    }
-    return 0;
-  }
-
-  if (type === "isian_rumpang" || type === "cloze") {
-    const blanks = q.blanks || (q.choices && q.choices.blanks) || [];
-    if (Array.isArray(blanks) && blanks.length > 0 && typeof ans === "object" && ans !== null && !Array.isArray(ans)) {
-      let bCorr = 0;
-      for (const bl of blanks) {
-        const bid = String(bl.id ?? "");
-        if (!bid) continue;
-        let given = String(ans[bid] ?? "").trim();
-        const cs = bl.caseSensitive === true;
-        if (!cs) given = given.toLowerCase();
-        if (!given) continue;
-        const acc = Array.isArray(bl.answers) ? bl.answers : (bl.answers != null ? [bl.answers] : []);
-        for (const a of acc) {
-          let exp = String(a ?? "").trim();
-          if (!cs) exp = exp.toLowerCase();
-          if (exp && given === exp) { bCorr++; break; }
-        }
-      }
-      return bCorr / blanks.length;
-    }
-    return 0;
-  }
-
-  if (type === "hotspot") {
-    const areas = q.areas || (q.choices && q.choices.areas) || [];
-    if (!Array.isArray(areas) || areas.length === 0) return 0;
-    const inArea = (px: number, py: number, ar: any) => {
-      const ax = Number(ar.x), ay = Number(ar.y), aw = Number(ar.w), ah = Number(ar.h);
-      if (isNaN(ax) || isNaN(ay) || isNaN(aw) || isNaN(ah)) return false;
-      return px >= ax && px <= ax + aw && py >= ay && py <= ay + ah;
-    };
-    const hmode = String(q.mode || (q.choices && q.choices.mode) || "any").toLowerCase();
-    if (hmode === "all") {
-      const pts = Array.isArray(ans) ? ans : [];
-      let hit = 0;
-      for (const ar of areas) {
-        for (const pt of pts) {
-          const px = Number(pt?.x), py = Number(pt?.y);
-          if (!isNaN(px) && !isNaN(py) && inArea(px, py, ar || {})) { hit++; break; }
-        }
-      }
-      return hit / areas.length;
-    } else {
-      let hx = NaN, hy = NaN;
-      if (ans !== null && typeof ans === "object" && !Array.isArray(ans)) {
-        hx = Number(ans.x); hy = Number(ans.y);
-      }
-      if (isNaN(hx) || isNaN(hy)) return 0;
-      for (const ar of areas) {
-        if (inArea(hx, hy, ar || {})) return 1;
-      }
-      return 0;
-    }
-  }
-
-  return 0;
+// Helper to compute question score (delegates to unified gradingCore)
+export const computeQuestionScore = (q: any, ans: any, overrides?: Record<string, any>): number => {
+  return computeQuestionScoreCore(q, ans, overrides);
 };
 
 // Helper for boolean full-credit check
-export const checkAns = (q: any, studentAns: any, overrides?: Record<string, boolean>): boolean => {
+export const checkAns = (q: any, studentAns: any, overrides?: Record<string, any>): boolean => {
   return computeQuestionScore(q, studentAns, overrides) >= 1;
 };
 
@@ -263,23 +132,43 @@ export interface QuestionDetailInfo {
   breakdown?: any;
 }
 
-export const getQuestionDetailInfo = (q: any, ans: any, overrides?: Record<string, boolean>): QuestionDetailInfo => {
-  if (overrides && overrides[q.id] !== undefined) {
-    const isOverride = overrides[q.id];
-    return {
-      score: isOverride ? 1 : 0,
-      status: isOverride ? "correct" : "wrong",
-      badgeLabel: isOverride ? "Benar (Manual)" : "Salah (Manual)"
-    };
+export const getQuestionDetailInfo = (q: any, ans: any, overrides?: Record<string, any>): QuestionDetailInfo => {
+  const type = getCanonicalQuestionType(q);
+  const blankOvr = type === "isian_rumpang" ? getBlankOverrides(overrides, q.id) : {};
+  const hasBlankOvr = Object.keys(blankOvr).length > 0;
+
+  if (!hasBlankOvr) {
+    const ovrScore = parseOverrideScore(overrides?.[q.id]);
+    if (ovrScore !== null) {
+      if (ovrScore >= 1) {
+        return { score: 1, status: "correct", badgeLabel: "Benar (Manual)" };
+      }
+      if (ovrScore > 0) {
+        return {
+          score: ovrScore,
+          status: "partial",
+          badgeLabel: `Parsial (${Math.round(ovrScore * 100)}% Manual)`
+        };
+      }
+      return { score: 0, status: "wrong", badgeLabel: "Salah (Manual)" };
+    }
   }
 
   if (ans === undefined || ans === null) {
+    if (type === "isian_rumpang" && hasBlankOvr) {
+      const ev = evaluateClozeBlanks(q, {}, overrides);
+      const st = ev.score >= 1 ? "correct" : ev.score > 0 ? "partial" : "wrong";
+      return {
+        score: ev.score,
+        status: st,
+        badgeLabel: ev.score >= 1 ? "Benar (Manual)" : ev.score > 0 ? `Sebagian (${ev.matchCount}/${ev.items.length})` : "Salah",
+        breakdown: { type: "isian_rumpang", items: ev.items },
+      };
+    }
     return { score: 0, status: "empty", badgeLabel: "Kosong" };
   }
 
-  const type = q.type || q.field || "pilihan_ganda";
-
-  if (type === "pilihan_ganda" || type === "multiple_choice") {
+  if (type === "pilihan_ganda") {
     const ck = Object.keys(q.choices || {}).find(k => k.toLowerCase() === String(ans).toLowerCase());
     const isCorrect = ck ? q.choices[ck]?.isCorrect === true : false;
     return {
@@ -289,7 +178,7 @@ export const getQuestionDetailInfo = (q: any, ans: any, overrides?: Record<strin
     };
   }
 
-  if (type === "benar_salah" || type === "true_false") {
+  if (type === "benar_salah") {
     const sts = q.statements || (q.choices && q.choices.statements);
     if (Array.isArray(sts) && sts.length > 0) {
       if (typeof ans !== "object" || ans === null || Array.isArray(ans)) {
@@ -339,7 +228,7 @@ export const getQuestionDetailInfo = (q: any, ans: any, overrides?: Record<strin
     }
   }
 
-  if (type === "pilihan_ganda_kompleks" || type === "complex_choice" || type === "complex_multiple_choice") {
+  if (type === "pilihan_ganda_kompleks") {
     const correctKeys = Object.keys(q.choices || {}).filter(k => q.choices[k]?.isCorrect).map(k => k.toLowerCase());
     const studentKeys = Array.isArray(ans)
       ? ans.map((k: any) => String(k).toLowerCase().trim())
@@ -374,7 +263,7 @@ export const getQuestionDetailInfo = (q: any, ans: any, overrides?: Record<strin
     };
   }
 
-  if (type === "isian_singkat" || type === "short_answer") {
+  if (type === "isian_singkat") {
     const isCorrect = isExactShortAnswerMatch(ans, q.answerKey);
     return {
       score: isCorrect ? 1 : 0,
@@ -383,7 +272,7 @@ export const getQuestionDetailInfo = (q: any, ans: any, overrides?: Record<strin
     };
   }
 
-  if (type === "urutkan" || type === "drag_drop" || type === "ordering" || type === "sequence") {
+  if (type === "urutkan" || type === "drag_drop") {
     const co = (q.items || []).map((it: any) => it.id);
     const isCorrect = Array.isArray(ans) && ans.length === co.length && ans.every((v: any, i: number) => v === co[i]);
     return {
@@ -393,7 +282,7 @@ export const getQuestionDetailInfo = (q: any, ans: any, overrides?: Record<strin
     };
   }
 
-  if (type === "menjodohkan" || type === "matching") {
+  if (type === "menjodohkan") {
     const pairs = q.pairs || [];
     if (pairs.length > 0 && typeof ans === "object" && ans !== null) {
       let matchCount = 0;
@@ -459,46 +348,28 @@ export const getQuestionDetailInfo = (q: any, ans: any, overrides?: Record<strin
     return { score: 0, status: "empty", badgeLabel: "Kosong" };
   }
 
-  if (type === "isian_rumpang" || type === "cloze") {
+  if (type === "isian_rumpang") {
     const blanks = q.blanks || (q.choices && q.choices.blanks) || [];
     if (Array.isArray(blanks) && blanks.length > 0 && typeof ans === "object" && ans !== null && !Array.isArray(ans)) {
-      let matchCount = 0;
-      const breakdownItems = blanks.map((bl: any, idx: number) => {
-        const bid = String(bl.id ?? idx);
-        let given = String(ans[bid] ?? "").trim();
-        const cs = bl.caseSensitive === true;
-        const givenCmp = cs ? given : given.toLowerCase();
-        const acc = Array.isArray(bl.answers) ? bl.answers : (bl.answers != null ? [bl.answers] : []);
-        let isMatch = false;
-        if (given) {
-          for (const a of acc) {
-            let exp = String(a ?? "").trim();
-            const expCmp = cs ? exp : exp.toLowerCase();
-            if (expCmp && givenCmp === expCmp) { isMatch = true; break; }
-          }
-        }
-        if (isMatch) matchCount++;
-        return {
-          id: bid,
-          num: idx + 1,
-          userVal: given || "-",
-          expected: acc.map((a: any) => String(a)).join(" / ") || "-",
-          isMatch
-        };
-      });
-      const score = matchCount / blanks.length;
-      const status = matchCount === blanks.length ? "correct" : (matchCount > 0 ? "partial" : "wrong");
-      const badgeLabel = matchCount === blanks.length
-        ? "Benar"
-        : (matchCount > 0 ? `Sebagian (${matchCount}/${blanks.length} Benar)` : `Salah (0/${blanks.length})`);
+      const ev = evaluateClozeBlanks(q, ans, overrides);
+      const status = ev.matchCount === blanks.length ? "correct" : (ev.matchCount > 0 ? "partial" : "wrong");
+      const badgeLabel = ev.matchCount === blanks.length
+        ? (hasBlankOvr ? "Benar (Manual)" : "Benar")
+        : (ev.matchCount > 0 ? `Sebagian (${ev.matchCount}/${blanks.length} Benar)` : `Salah (0/${blanks.length})`);
       return {
-        score,
+        score: ev.score,
         status,
         badgeLabel,
-        breakdown: { type: "isian_rumpang", items: breakdownItems }
+        breakdown: { type: "isian_rumpang", items: ev.items }
       };
     }
     return { score: 0, status: "empty", badgeLabel: "Kosong" };
+  }
+
+  if (type === "uraian") {
+    const plain = stripHtmlToPlain(ans);
+    if (!plain) return { score: 0, status: "empty", badgeLabel: "Kosong" };
+    return { score: 0, status: "empty", badgeLabel: "Perlu Dinilai" };
   }
 
   if (type === "hotspot") {

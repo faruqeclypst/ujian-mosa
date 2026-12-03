@@ -1,4 +1,5 @@
 import { isEqual } from "../../lib/deepEqual";
+import { isShortAnswerMatch } from "../../lib/gradingCore";
 import { safeSetItem } from "../../lib/syncManager";
 import ExamWarmupFlow from "./ExamWarmupFlow";
 import {
@@ -13,6 +14,7 @@ import {
   isRefreshDeparture,
   type CBTWarmupState,
 } from "../../lib/cbtWarmup";
+import { getCheatMeta } from "../../lib/attemptMetrics";
 import {
   CBT_MOBILE_FOOTER_CLASS,
   CBT_SHELL_CLASS,
@@ -403,8 +405,26 @@ const CBTPage = () => {
       if (lTs >= sTs) out[qid] = lVal;
     }
 
-    // Metadata: ambil yang punya nilai lebih lengkap
-    for (const mk of ["__meta", "__order__", "__choices__", "__items__", "__match__"]) {
+    // Metadata: gabungkan __meta secara aman agar baseline/unlock dari pengawas
+    // tidak pernah tertimpa cache localStorage siswa yang lebih lama.
+    if (loc.__meta !== undefined || srv.__meta !== undefined) {
+      const srvMeta = (typeof srv.__meta === "object" && srv.__meta) ? srv.__meta : {};
+      const locMeta = (typeof loc.__meta === "object" && loc.__meta) ? loc.__meta : {};
+      const mergedMeta: Record<string, any> = { ...srvMeta, ...locMeta };
+      const srvBaseline = Number((srvMeta as any).cheatBaseline) || 0;
+      const locBaseline = Number((locMeta as any).cheatBaseline) || 0;
+      if (srvBaseline > 0 || locBaseline > 0) {
+        mergedMeta.cheatBaseline = Math.max(srvBaseline, locBaseline);
+      }
+      const srvUnlocks = Number((srvMeta as any).unlockCount) || 0;
+      const locUnlocks = Number((locMeta as any).unlockCount) || 0;
+      if (srvUnlocks > 0 || locUnlocks > 0) {
+        mergedMeta.unlockCount = Math.max(srvUnlocks, locUnlocks);
+      }
+      out.__meta = mergedMeta;
+    }
+
+    for (const mk of ["__order__", "__choices__", "__items__", "__match__"]) {
       if (loc[mk] !== undefined) out[mk] = loc[mk];
       else if (srv[mk] !== undefined && out[mk] === undefined) out[mk] = srv[mk];
     }
@@ -1215,8 +1235,8 @@ const CBTPage = () => {
           }
         }
 
-        const obj = poolIds.filter(id => { const q = loaded.find(x => x.id === id); return q?.type !== "isian_singkat" && q?.type !== "uraian"; });
-        const es = poolIds.filter(id => { const q = loaded.find(x => x.id === id); return q?.type === "isian_singkat" || q?.type === "uraian"; });
+        const obj = poolIds.filter(id => { const q = loaded.find(x => x.id === id); return q?.type !== "uraian"; });
+        const es = poolIds.filter(id => { const q = loaded.find(x => x.id === id); return q?.type === "uraian"; });
 
         let ord: string[] = [];
         if (isRandom) {
@@ -1342,7 +1362,7 @@ const CBTPage = () => {
                 const needed = targetTotal - order.length;
                 order = [...order, ...remaining.slice(0, needed)];
               }
-              const objOrder = order.filter(id => { const q = loaded.find(x => x.id === id); const t = q?.type || "pilihan_ganda"; return t !== "isian_singkat" && t !== "uraian"; });
+              const objOrder = order.filter(id => { const q = loaded.find(x => x.id === id); const t = q?.type || "pilihan_ganda"; return t !== "uraian"; });
               const essOrder = order.filter(id => { const q = loaded.find(x => x.id === id); const t = q?.type || "pilihan_ganda"; return t === "uraian"; });
               order = Array.from(new Set([...objOrder, ...essOrder]));
               sessionStorage.setItem(`order_${pr}`, JSON.stringify(order));
@@ -1697,7 +1717,21 @@ const CBTPage = () => {
       else if (e.action === "update") {
         const oldS = attemptRef.current?.status;
         const newS = (e.record as any).status;
+        const srvMeta = (e.record as any)?.answers?.__meta;
+        if (srvMeta && typeof srvMeta === "object" && answersRef.current && typeof answersRef.current === "object") {
+          const curMeta = (answersRef.current as any).__meta || {};
+          answersRef.current = {
+            ...answersRef.current,
+            __meta: {
+              ...curMeta,
+              ...srvMeta,
+              cheatBaseline: Math.max(Number(curMeta.cheatBaseline) || 0, Number(srvMeta.cheatBaseline) || 0),
+              unlockCount: Math.max(Number(curMeta.unlockCount) || 0, Number(srvMeta.unlockCount) || 0),
+            },
+          };
+        }
         setAttempt(e.record as any);
+        attemptRef.current = e.record as any;
 
         if (newS === "LOCKED") {
           clearCheatTracking(attId);
@@ -1903,12 +1937,16 @@ const CBTPage = () => {
       const newCount = currentCheat + 1;
       const currentRoom = roomDataRef.current || roomData;
       const limit = currentRoom?.cheat_limit || 3;
+      const { active: activeCheatAfter } = getCheatMeta(
+        { ...(currentAttempt || {}), cheatCount: newCount },
+        answersRef.current
+      );
 
       // 1. Alarm HANYA berbunyi saat penalti benar-benar dieksekusi (setelah lewat jeda 5 detik)
       try { CheatAlert.startAlarm(); } catch (err) { }
 
       // 2. Tampilkan dialog peringatan atau kunci seketika secara OPTIMISTIK
-      const isNowLocked = newCount > limit;
+      const isNowLocked = activeCheatAfter > limit;
       setAttempt(prev => (prev ? { ...prev, cheatCount: newCount, status: isNowLocked ? "LOCKED" : prev.status } : prev));
       if (isNowLocked) {
         setIsLocked(true);
@@ -1924,8 +1962,12 @@ const CBTPage = () => {
             status: isNowLocked ? "LOCKED" : "ongoing"
           });
           if (res) {
-            setAttempt(res as any);
-            attemptRef.current = res as any;
+            const nextAtt = {
+              ...(res as any),
+              answers: (res as any).answers ?? currentAttempt.answers,
+            };
+            setAttempt(nextAtt);
+            attemptRef.current = nextAtt;
           }
         } catch (e) {
           console.warn("Sinkronisasi penalti ke server ditunda, data tersimpan offline", e);
@@ -2247,9 +2289,7 @@ const CBTPage = () => {
         const sa = answersRef.current[q.id]; if (!sa) return;
 
         if (t === "isian_singkat") {
-          const expected = String(q.answerKey || "").trim().toLowerCase();
-          const given = String(sa).trim().toLowerCase();
-          if (expected && given === expected) objectiveCorrect++;
+          if (isShortAnswerMatch(sa, q.answerKey || "")) objectiveCorrect++;
         }
         else if (t === "pilihan_ganda") { 
           if (q.choices?.[sa]?.isCorrect === true) objectiveCorrect++; 
@@ -2357,9 +2397,10 @@ const CBTPage = () => {
         score,
         correct: Math.floor(objectiveCorrect),
         total: totalQuestions,
-        usedTime: usedTime > 0 ? usedTime : undefined,
+        usedTime: Math.max(0, usedTime),
         status: "finished",
         submittedAt,
+        submitTime: submittedAt,
       };
 
       // Simpan ke localStorage sebagai fallback SEBELUM kirim ke server
@@ -2601,11 +2642,19 @@ const CBTPage = () => {
             <p className="text-[10px] font-black text-slate-400 uppercase tracking-[0.2em] mb-3">Penalti Waktu Keamanan</p>
             <div className="font-extrabold text-[#f33a3a] text-6xl sm:text-7xl mb-2 sm:mb-4 animate-pulse tabular-nums -tracking-widest">
               {(() => {
-                const currentCheat = attempt?.cheatCount || 0;
+                const { active } = getCheatMeta(attempt, answersRef.current);
                 const baseLimit = roomData?.cheat_limit || 3;
-                return `${currentCheat} / ${baseLimit}`;
+                return `${active} / ${baseLimit}`;
               })()}
             </div>
+            {(() => {
+              const { total, baseline } = getCheatMeta(attempt, answersRef.current);
+              return baseline > 0 ? (
+                <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-2">
+                  Total riwayat pelanggaran: {total}x
+                </p>
+              ) : null;
+            })()}
             <div className="text-4xl font-black text-slate-900 dark:text-white tabular-nums tracking-tighter mb-2">
               {gimmickTimer > 0 ? (
                 `${Math.floor(gimmickTimer / 60).toString().padStart(2, '0')}:${(gimmickTimer % 60).toString().padStart(2, '0')}`
@@ -2633,7 +2682,7 @@ const CBTPage = () => {
   const currentQuestion = questions[currentQuestionIndex];
 
   // Check if all objective questions are answered (gate for essay)
-  const objectiveQuestions = questions.filter(q => { const t = q.type || "pilihan_ganda"; return t !== "isian_singkat" && t !== "uraian"; });
+  const objectiveQuestions = questions.filter(q => { const t = q.type || "pilihan_ganda"; return t !== "uraian"; });
   const allObjectiveAnswered = objectiveQuestions.every(q => isQuestionAnswered(q.id));
   const isCurrentEssay = currentQuestion && currentQuestion.type === "uraian";
   const isEssayLocked = isCurrentEssay && !allObjectiveAnswered;
@@ -2645,7 +2694,7 @@ const CBTPage = () => {
   if (!isConfirmed) {
     const choiceCount = questions.filter(q => {
       const t = q.type || "pilihan_ganda";
-      return t !== "isian_singkat" && t !== "uraian";
+      return t !== "uraian";
     }).length;
     const essayCount = questions.length - choiceCount;
     const duration = roomData?.duration || 60;
@@ -3649,11 +3698,19 @@ const CBTPage = () => {
               <span className="text-[10px] uppercase font-black text-red-700 dark:text-red-400 tracking-widest block mb-1">Pelanggaran Anda</span>
               <span className="text-2xl font-black text-red-600 dark:text-red-500">
                 {(() => {
-                  const currentCheat = attempt?.cheatCount || 0;
+                  const { active } = getCheatMeta(attempt, answersRef.current);
                   const baseLimit = roomData?.cheat_limit || 3;
-                  return `${currentCheat} / ${baseLimit}`;
+                  return `${active} / ${baseLimit}`;
                 })()}
               </span>
+              {(() => {
+                const { total, baseline } = getCheatMeta(attempt, answersRef.current);
+                return baseline > 0 ? (
+                  <span className="block text-[10px] font-bold text-slate-400 mt-1">
+                    Total riwayat: {total}x
+                  </span>
+                ) : null;
+              })()}
             </div>
           </div>
           <Button onClick={() => {

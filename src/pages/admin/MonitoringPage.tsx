@@ -53,16 +53,27 @@ import { useAuth } from "../../context/AuthContext";
 import { getStudentExamUrl } from "../../utils/domainHelper";
 import { ConfirmationDialog } from "../../components/dialogs/ConfirmationDialog";
 import { MathText } from "../../components/ui/MathText";
-import { gradeEssayWithAI } from "../../lib/ai";
+import { gradeClozeBlanksWithAI, gradeEssayWithAI } from "../../lib/ai";
 // Refactored imports
-import { ExamRoomData, stripHtmlTags, isFuzzyMatch, getTargetQuestions, computeQuestionScore, checkAns, getQuestionDetailInfo, QuestionDetailInfo } from "./monitoring/utils/helpers";
+import { ExamRoomData, stripHtmlTags, getTargetQuestions, computeQuestionScore, getQuestionDetailInfo, QuestionDetailInfo } from "./monitoring/utils/helpers";
+import {
+  buildAttemptScoreUpdatePayload,
+  calculateAttemptTotals,
+  extractOverrides,
+  getBlankOverrides,
+  getCanonicalQuestionType,
+  splitAnswerAlternatives,
+  stripHtmlToPlain,
+} from "../../lib/gradingCore";
 import { exportRecapExcel, exportEssayExcel } from "./monitoring/utils/exportExcel";
 import { StudentTimer } from "./monitoring/components/StudentTimer";
 import { ReopenDialog, ReopenDialogState } from "./monitoring/components/ReopenDialog";
 import { EditAnswerDialog, EditAnswerDialogState } from "./monitoring/components/EditAnswerDialog";
 import { StudentTable } from "./monitoring/components/StudentTable";
 import { QuickGradeDialog } from "./monitoring/components/QuickGradeDialog";
+import { SmartGradeDialog } from "../../components/dialogs/SmartGradeDialog";
 import { countUniqueOngoingStudents } from "../../lib/attemptStats";
+import { buildUnlockCheatPatch, getAttemptStartMs, getCheatMeta } from "../../lib/attemptMetrics";
 import {
   NeonInspector,
   InspectorSection,
@@ -134,7 +145,7 @@ const MonitoringPage = () => {
   // Kunci monitoring untuk non-admin saat ujian besar (>300 peserta)
   const [monitoringLocked, setMonitoringLocked] = useState(false);
   // Field ringan untuk daftar attempts (tanpa `answers` yang bisa puluhan KB/record)
-  const ATTEMPT_LITE_FIELDS = "id,studentId,examRoomId,status,isOnline,lastHeartbeat,score,correct,total,cheatCount,submittedAt,submitTime,created,updated,startedAt,startTime,overrides,objectiveScore,objectiveCorrect,objectiveTotal,essayScore,essayCorrect,essayGraded,essayTotal,answeredCount";
+  const ATTEMPT_LITE_FIELDS = "id,studentId,examRoomId,status,isOnline,lastHeartbeat,score,correct,total,cheatCount,submittedAt,submitTime,usedTime,created,updated,startedAt,startTime,overrides,objectiveScore,objectiveCorrect,objectiveTotal,essayScore,essayCorrect,essayGraded,essayTotal,answeredCount";
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
   const [expandedstudent, setExpandedstudent] = useState<string | null>(null);
   const [previewImage, setPreviewImage] = useState<string | null>(null);
@@ -177,42 +188,12 @@ const MonitoringPage = () => {
   // sibuk — itulah penyebab nama siswa tampil sebagai ID mentah di tabel.
   const [roomRoster, setRoomRoster] = useState<{ roomId: string; list: any[] } | null>(null);
 
-  // 📝 Real-time Live Score Calculator (Weighted: objective + essay)
-  const getLiveScore = (sisAnswers: Record<string, any>, attOverrides: Record<string, boolean> = {}) => {
+  // Real-time Live Score Calculator (Weighted: objective + essay)
+  const getLiveScore = (sisAnswers: Record<string, any>, attOverrides: Record<string, any> = {}) => {
     if (!sisAnswers || monitorQuestions.length === 0) return 0;
-
-    // Fallback: read overrides from answers.__overrides__ if attOverrides is empty
     const overrides = Object.keys(attOverrides).length > 0 ? attOverrides : ((sisAnswers as any)?.__overrides__ || {});
     const targetQuestions = getTargetQuestions(monitorQuestions, sisAnswers, monitorRoom?.max_questions);
-
-    let objectiveCorrect = 0;
-    let objectiveTotal = 0;
-    let essayCorrect = 0;
-    let essayTotal = 0;
-
-    targetQuestions.forEach((q: any) => {
-      const type = q.type || "pilihan_ganda";
-      const isEssay = type === "uraian";
-      const itemScore = computeQuestionScore(q, sisAnswers[q.id], overrides);
-
-      if (isEssay) {
-        essayTotal++;
-        essayCorrect += itemScore;
-      } else {
-        objectiveTotal++;
-        objectiveCorrect += itemScore;
-      }
-    });
-
-    // Weighted final score: 60% objektif, 40% essay (jika ada essay)
-    if (essayTotal === 0) {
-      // Tidak ada essay → 100% objektif
-      return objectiveTotal > 0 ? Math.round((objectiveCorrect / objectiveTotal) * 100) : 0;
-    }
-
-    const objScore = objectiveTotal > 0 ? (objectiveCorrect / objectiveTotal) * 100 : 0;
-    const essScore = essayTotal > 0 ? (essayCorrect / essayTotal) * 100 : 0;
-    return Math.round(objScore * 0.6 + essScore * 0.4);
+    return calculateAttemptTotals(targetQuestions, sisAnswers, overrides).finalScore;
   };
 
   const getAttemptScore = (attempt: any) => {
@@ -448,6 +429,7 @@ const MonitoringPage = () => {
           return {
             ...q,
             type: mappedType,
+            groupId: q.groupId || q.group_id || "",
             choices: rawOptions,
             statements: (["benar_salah", "klasifikasi", "matriks"].includes(mappedType) && Array.isArray(rawOptions.statements))
               ? rawOptions.statements
@@ -463,17 +445,31 @@ const MonitoringPage = () => {
             answerKey: q.correctAnswer || q.answerKey
           };
         });
-        setMonitorQuestions(
-          // Deduplicate berdasarkan ID — cegah soal ganda dari DB
-          Array.from(new Map(mappedQuestions.map((q: any) => [q.id, q])).values())
-            .sort((a: any, b: any) => {
-              const aIsEssay = a.type === "uraian";
-              const bIsEssay = b.type === "uraian";
-              if (aIsEssay && !bIsEssay) return 1;
-              if (!aIsEssay && bIsEssay) return -1;
-              return 0;
-            })
-        );
+        // Preserve exact Bank Soal order (order,created) while keeping groupId siblings clustered like QuestionsPage
+        const deduped = Array.from(new Map(mappedQuestions.map((q: any) => [q.id, q])).values());
+        const groupedBankOrder: any[] = [];
+        const seenQ = new Set<string>();
+        deduped.forEach((q: any) => {
+          if (seenQ.has(q.id)) return;
+          if (q.groupId) {
+            const gKey = `group_${q.groupId}`;
+            if (!seenQ.has(gKey)) {
+              seenQ.add(gKey);
+              deduped
+                .filter((gq: any) => gq.groupId === q.groupId)
+                .forEach((gq: any) => {
+                  if (!seenQ.has(gq.id)) {
+                    seenQ.add(gq.id);
+                    groupedBankOrder.push(gq);
+                  }
+                });
+            }
+          } else {
+            seenQ.add(q.id);
+            groupedBankOrder.push(q);
+          }
+        });
+        setMonitorQuestions(groupedBankOrder);
       }
 
       // 3. Ambil DATA PENGERJAAN — ringan dulu (tanpa answers yang berat).
@@ -511,77 +507,25 @@ const MonitoringPage = () => {
         if (!largeRoomRef.current && finishedAttempts.length > 0 && monitorQuestions.length > 0) {
           const syncPromises = finishedAttempts.map(async (att) => {
             const answers = att.answers || {};
-            const rawOverrides = typeof att.overrides === 'string' ? JSON.parse(att.overrides) : (att.overrides || {});
-            const answersOverrides = answers.__overrides__ || {};
-            const overrides = { ...answersOverrides, ...rawOverrides };
-
+            const overrides = extractOverrides(att);
             const targetQuestions = getTargetQuestions(monitorQuestions, answers, monitorRoom?.max_questions);
-
-            let objCorrect = 0, objTotal = 0, essCorrect = 0, essTotal = 0;
-            targetQuestions.forEach((q: any) => {
-              const type = q.type || "pilihan_ganda";
-              const isEssay = type === "uraian";
-              const ic = checkAns(q, answers[q.id], overrides);
-              if (isEssay) { essTotal++; if (ic) essCorrect++; }
-              else { objTotal++; if (ic) objCorrect++; }
-            });
-
-            const objScore = objTotal > 0 ? Math.round((objCorrect / objTotal) * 100) : 0;
-            const essScore = essTotal > 0 ? Math.round((essCorrect / essTotal) * 100) : 0;
-            let finalScore = att.score || 0;
-            if (finalScore === 0) {
-              finalScore = getLiveScore(answers, overrides);
-            }
-            if (!finalScore) {
-              finalScore = essTotal === 0 ? objScore : Math.round(objScore * 0.6 + essScore * 0.4);
-            }
-
-            const essGraded = Object.keys(overrides).filter(k => {
-              const q = monitorQuestions.find((x: any) => x.id === k);
-              return q && (q.type === "uraian");
-            }).length;
-
+            const { totals, payload } = buildAttemptScoreUpdatePayload(att, targetQuestions, overrides);
             const meta = answers.__meta || {};
             const needsSync =
-              att.essayTotal !== essTotal ||
-              att.essayGraded !== essGraded ||
-              att.essayCorrect !== essCorrect ||
-              att.essayScore !== essScore ||
-              att.objectiveCorrect !== objCorrect ||
-              att.objectiveTotal !== objTotal ||
-              att.objectiveScore !== objScore ||
-              att.score !== finalScore ||
-              meta.essayGraded !== essGraded ||
-              meta.essayCorrect !== essCorrect;
+              att.essayTotal !== totals.essTotal ||
+              att.essayGraded !== totals.essGraded ||
+              Math.abs((att.essayCorrect ?? -1) - totals.essCorrect) > 0.01 ||
+              att.essayScore !== totals.essScore ||
+              Math.abs((att.objectiveCorrect ?? -1) - totals.objCorrect) > 0.01 ||
+              att.objectiveTotal !== totals.objTotal ||
+              att.objectiveScore !== totals.objScore ||
+              att.score !== totals.finalScore ||
+              meta.essayGraded !== totals.essGraded ||
+              Math.abs((meta.essayCorrect ?? -1) - totals.essCorrect) > 0.01;
 
             if (needsSync) {
-              const updatedAnswers = {
-                ...answers,
-                __meta: {
-                  ...meta,
-                  objectiveScore: objScore,
-                  objectiveCorrect: objCorrect,
-                  objectiveTotal: objTotal,
-                  essayTotal: essTotal,
-                  essayCorrect: essCorrect,
-                  essayScore: essScore,
-                  essayGraded: essGraded
-                }
-              };
               try {
-                await pb.collection('attempts').update(att.id, {
-                  answers: updatedAnswers,
-                  correct: Math.floor(objCorrect + essCorrect),
-                  objectiveCorrect: Math.floor(objCorrect),
-                  objectiveTotal: objTotal,
-                  objectiveScore: objScore,
-                  essayCorrect: essCorrect,
-                  essayTotal: essTotal,
-                  essayScore: essScore,
-                  essayGraded: essGraded,
-                  score: finalScore
-                });
-                console.log(`Auto-synchronized scores for student attempt ${att.id}`);
+                await pb.collection('attempts').update(att.id, payload);
               } catch (err) {
                 console.error(`Error auto-syncing attempt ${att.id}:`, err);
               }
@@ -690,10 +634,13 @@ const MonitoringPage = () => {
         });
 
         if (!isSubscribed) {
-          if (unsub) unsub();
-          unsubQuestions();
+          if (unsub) Promise.resolve(unsub()).catch(() => {});
+          Promise.resolve(unsubQuestions()).catch(() => {});
         } else {
-          currentUnsub = () => { if (unsub) unsub(); unsubQuestions(); };
+          currentUnsub = () => {
+            if (unsub) Promise.resolve(unsub()).catch(() => {});
+            Promise.resolve(unsubQuestions()).catch(() => {});
+          };
         }
       } catch (err) { }
     };
@@ -706,26 +653,57 @@ const MonitoringPage = () => {
     };
   }, [roomId, monitorRoom?.examId, isLargeRoom]);
 
+  const applyCheatUnlockPatch = useCallback(async (attId: string, options: {
+    incrementUnlock: boolean;
+    extendIfExpired?: boolean;
+  }) => {
+    if (!pb) return null;
+    const cachedAtt = attempts.find(a => a.id === attId);
+    const fullAtt = await pb.collection('attempts').getOne(attId).catch(() => cachedAtt);
+    if (!fullAtt) return null;
+
+    const roomDur = monitorRoom?.duration || 60;
+    let newStartedAt = fullAtt?.startedAt || cachedAtt?.startedAt;
+    if (options.extendIfExpired && newStartedAt) {
+      const targetEnd = new Date(newStartedAt).getTime() + roomDur * 60000;
+      if (targetEnd <= Date.now()) {
+        newStartedAt = new Date(Date.now() + 5 * 60000 - roomDur * 60000).toISOString();
+      }
+    }
+
+    const patch = buildUnlockCheatPatch(fullAtt, {
+      newStatus: 'ongoing',
+      incrementUnlock: options.incrementUnlock,
+      extraFields: {
+        ...(options.extendIfExpired && newStartedAt ? { startedAt: newStartedAt } : {})
+      },
+    });
+
+    const updated = await pb.collection('attempts').update(attId, patch);
+    setAttempts(prev => prev.map(a => (a.id === attId ? { ...a, ...updated } : a)));
+    const sId = fullAtt.studentId || fullAtt.student_id || cachedAtt?.studentId || cachedAtt?.student_id;
+    if (sId && patch.answers) {
+      setAnswersList(prev => ({ ...prev, [sId]: patch.answers }));
+    }
+    if (patch.answers) {
+      setDetailAnswers(prev => (prev[attId] ? { ...prev, [attId]: patch.answers } : prev));
+    }
+    return updated;
+  }, [pb, attempts, monitorRoom?.duration]);
+
   const handleUnlockStudent = async (attId: string) => {
     if (!pb) return;
     try {
       const targetAtt = attempts.find(a => a.id === attId);
-      const roomDur = monitorRoom?.duration || 60;
-      let newStartedAt = targetAtt?.startedAt;
-
-      // Jika durasi siswa sudah habis saat terkunci, beri waktu tambahan 5 menit agar tidak langsung auto-finish
-      if (targetAtt?.startedAt) {
-        const targetEnd = new Date(targetAtt.startedAt).getTime() + roomDur * 60000;
-        if (targetEnd <= Date.now()) {
-          newStartedAt = new Date(Date.now() + 5 * 60000 - roomDur * 60000).toISOString();
-        }
-      }
-
-      await pb.collection('attempts').update(attId, {
-        status: 'ongoing',
-        ...(newStartedAt ? { startedAt: newStartedAt } : {})
-      });
-      showAlert("Berhasil", `${terminology.student} berhasil dibuka kuncinya.`, "success");
+      const totalCheat = targetAtt?.cheatCount || 0;
+      await applyCheatUnlockPatch(attId, { incrementUnlock: true, extendIfExpired: true });
+      showAlert(
+        "Berhasil",
+        totalCheat > 0
+          ? `${terminology.student} dibuka kuncinya. Riwayat ${totalCheat}x pelanggaran tetap tersimpan.`
+          : `${terminology.student} berhasil dibuka kuncinya.`,
+        "success"
+      );
     } catch (e) { showAlert("Gagal", "Gagal membuka kunci.", "danger"); }
   };
 
@@ -778,69 +756,47 @@ const MonitoringPage = () => {
   const handleResetCheatCount = async (attId: string) => {
     if (!pb) return;
     try {
-      await pb.collection('attempts').update(attId, {
-        cheatCount: 0,
-        status: "ongoing"
+      const targetAtt = attempts.find(a => a.id === attId);
+      const totalCheat = targetAtt?.cheatCount || 0;
+      await applyCheatUnlockPatch(attId, {
+        incrementUnlock: targetAtt?.status === "LOCKED",
+        extendIfExpired: targetAtt?.status === "LOCKED",
       });
-      showAlert("Berhasil", "Pelanggaran telah di-reset.", "success");
-    } catch (e) { showAlert("Gagal", "Error reset.", "danger"); }
+      showAlert(
+        "Berhasil",
+        `Batas kunci pelanggaran direset (riwayat ${totalCheat}x pelanggaran tetap tersimpan).`,
+        "success"
+      );
+    } catch (e) { showAlert("Gagal", "Error reset batas pelanggaran.", "danger"); }
   };
 
   const computeForceSubmitScoreFields = (att: any) => {
     if (monitorQuestions.length === 0) return {};
     const sisAnswers = att?.answers || {};
-    let rawOverrides: Record<string, any> = {};
-    try {
-      rawOverrides = typeof att?.overrides === "string" ? JSON.parse(att.overrides) : (att?.overrides || {});
-    } catch {
-      rawOverrides = {};
-    }
-    const overrides = { ...((sisAnswers as any)?.__overrides__ || {}), ...rawOverrides };
+    const overrides = extractOverrides(att);
     const targetQuestions = getTargetQuestions(monitorQuestions, sisAnswers, monitorRoom?.max_questions);
-
-    let objCorrect = 0, objTotal = 0, essCorrect = 0, essTotal = 0;
-    targetQuestions.forEach((q: any) => {
-      const type = q.type || "pilihan_ganda";
-      const isEssay = type === "uraian";
-      const itemScore = computeQuestionScore(q, sisAnswers[q.id], overrides);
-      if (isEssay) {
-        essTotal++;
-        essCorrect += itemScore;
-      } else {
-        objTotal++;
-        objCorrect += itemScore;
-      }
-    });
-    objCorrect = Math.min(objCorrect, objTotal);
-    const savedObjCorrect = Number.isInteger(objCorrect) ? objCorrect : (Math.round(objCorrect * 10) / 10);
-    const objScore = objTotal > 0 ? Math.round((objCorrect / objTotal) * 100) : 0;
-    const essScore = essTotal > 0 ? Math.round((essCorrect / essTotal) * 100) : 0;
-    const essGraded = Object.keys(overrides).filter(k => {
-      const q = targetQuestions.find((x: any) => x.id === k);
-      return q && q.type === "uraian";
-    }).length;
-    // Selaras dengan submit CBT & pb-native: sebelum uraian dinilai guru,
-    // score menyimpan nilai objektif penuh (100%); jika sudah ada uraian dinilai, pakai bobot 60/40.
-    const finalScore = (essTotal > 0 && essGraded > 0)
-      ? Math.round(objScore * 0.6 + essScore * 0.4)
-      : objScore;
+    const totals = calculateAttemptTotals(targetQuestions, sisAnswers, overrides);
 
     return {
-      score: finalScore,
-      correct: Math.floor(objCorrect + essCorrect),
-      total: objTotal + essTotal,
-      objectiveCorrect: savedObjCorrect,
-      objectiveTotal: objTotal,
-      objectiveScore: objScore,
+      score: totals.finalScore,
+      correct: Math.floor(totals.objCorrect + totals.essCorrect),
+      total: totals.objTotal + totals.essTotal,
+      objectiveCorrect: totals.objCorrect,
+      objectiveTotal: totals.objTotal,
+      objectiveScore: totals.objScore,
     };
   };
 
   const forceSubmitAttempt = async (att: any, nowIso: string, hasFullAnswersParam?: boolean) => {
     if (!pb) return null;
     const hasFullAnswers = hasFullAnswersParam ?? (att?.answers !== undefined && !largeRoomRef.current);
+    const startMs = getAttemptStartMs(att);
+    const usedSec = startMs !== null ? Math.max(0, Math.floor((new Date(nowIso).getTime() - startMs) / 1000)) : undefined;
     const payload: Record<string, any> = {
       status: "finished",
+      submittedAt: nowIso,
       submitTime: nowIso,
+      ...(usedSec !== undefined ? { usedTime: usedSec } : {}),
       forceFinished: true,
       forceFinishedAt: nowIso,
       ...(hasFullAnswers ? computeForceSubmitScoreFields(att) : {}),
@@ -865,7 +821,8 @@ const MonitoringPage = () => {
     }
 
     if (largeRoomRef.current && updatedRec && typeof updatedRec === "object") {
-      const { answers: _omitted, ...liteRec } = updatedRec;
+      const liteRec = { ...updatedRec };
+      delete liteRec.answers;
       return liteRec;
     }
     return updatedRec;
@@ -999,6 +956,7 @@ const MonitoringPage = () => {
           return pb.collection('attempts').update(att.id, {
             status: "ongoing",
             submittedAt: "",
+            submitTime: "",
             startedAt: newStartedAt,
             isOnline: getOnlineFlag(),
             lastHeartbeat: new Date().toISOString()
@@ -1017,93 +975,23 @@ const MonitoringPage = () => {
     }
   };
 
-  const handleManualGrade = async (studentId: string, qId: string, isForcedCorrect: boolean) => {
+  const handleManualGrade = async (studentId: string, qId: string, scoreOrFlag: boolean | number) => {
     try {
       const studentAttempts = attempts.filter(a => a.studentId === studentId || (a as any).student_id === studentId);
       const att = studentAttempts.sort((a, b) => new Date(b.created).getTime() - new Date(a.created).getTime())[0];
-      if (!att) return;
+      if (!att || !pb) return;
 
-      // Read overrides from multiple sources and merge (prevent race condition)
-      let currentOverrides: any = {};
-      try {
-        const fromField = typeof att.overrides === 'string' ? JSON.parse(att.overrides) : (att.overrides || {});
-        const fromAnswers = (att.answers as any)?.__overrides__ || {};
-        currentOverrides = { ...fromField, ...fromAnswers }; // Merge both sources
-      } catch (e) { currentOverrides = {}; }
+      const fullAtt = att.answers !== undefined ? att : await pb.collection('attempts').getOne(att.id);
+      const currentOverrides = extractOverrides(fullAtt);
+      const newOverrides: Record<string, any> = { ...currentOverrides, [qId]: scoreOrFlag };
+      delete newOverrides[`${qId}__blanks`];
 
-      const newOverrides = { ...currentOverrides, [qId]: isForcedCorrect };
-      const sisAnswers = att.answers || {};
+      const sisAnswers = fullAtt.answers || {};
       const targetQuestions = getTargetQuestions(monitorQuestions, sisAnswers, monitorRoom?.max_questions);
+      const { payload } = buildAttemptScoreUpdatePayload(fullAtt, targetQuestions, newOverrides);
 
-      // Weighted scoring: separate objective vs essay
-      let objectiveCorrect = 0;
-      let objectiveTotal = 0;
-      let essayCorrect = 0;
-      let essayTotal = 0;
-
-      targetQuestions.forEach((q: any) => {
-        const type = q.type || "pilihan_ganda";
-        const isEssay = type === "uraian";
-        const itemCorrect = checkAns(q, sisAnswers[q.id], newOverrides);
-
-        if (isEssay) {
-          essayTotal++;
-          if (itemCorrect) essayCorrect++;
-        } else {
-          objectiveTotal++;
-          if (itemCorrect) objectiveCorrect++;
-        }
-      });
-
-      // Weighted final score: 60% objektif, 40% essay (jika ada essay)
-      let finalScore: number;
-      if (essayTotal === 0) {
-        finalScore = objectiveTotal > 0 ? Math.round((objectiveCorrect / objectiveTotal) * 100) : 0;
-      } else {
-        const objScore = objectiveTotal > 0 ? (objectiveCorrect / objectiveTotal) * 100 : 0;
-        const essScore = essayTotal > 0 ? (essayCorrect / essayTotal) * 100 : 0;
-        finalScore = Math.round(objScore * 0.6 + essScore * 0.4);
-      }
-
-      if (!pb) return;
-
-      const essGradedVal = Object.keys(newOverrides).filter(k => {
-        const q = monitorQuestions.find((x: any) => x.id === k);
-        return q && (q.type === "uraian");
-      }).length;
-
-      // Simpan overrides juga di dalam field answers sebagai backup (key: __overrides__)
-      const updatedAnswers = {
-        ...(att.answers || {}),
-        __overrides__: newOverrides,
-        __meta: {
-          ...((att.answers || {}).__meta || {}),
-          objectiveScore: objectiveTotal > 0 ? Math.round((objectiveCorrect / objectiveTotal) * 100) : 0,
-          objectiveCorrect: Math.floor(objectiveCorrect),
-          objectiveTotal,
-          essayTotal,
-          essayCorrect,
-          essayScore: essayTotal > 0 ? Math.round((essayCorrect / essayTotal) * 100) : 0,
-          essayGraded: essGradedVal
-        }
-      };
-
-      await pb.collection('attempts').update(att.id, {
-        overrides: newOverrides,
-        answers: updatedAnswers,
-        correct: Math.floor(objectiveCorrect + essayCorrect),
-        objectiveCorrect: Math.floor(objectiveCorrect),
-        objectiveTotal,
-        objectiveScore: objectiveTotal > 0 ? Math.round((objectiveCorrect / objectiveTotal) * 100) : 0,
-        essayCorrect,
-        essayTotal,
-        essayScore: essayTotal > 0 ? Math.round((essayCorrect / essayTotal) * 100) : 0,
-        essayGraded: essGradedVal,
-        score: finalScore
-      });
-
-      // Update local state immediately to prevent race condition on next grade
-      setAttempts(prev => prev.map(a => a.id === att.id ? { ...a, overrides: newOverrides, answers: updatedAnswers, score: finalScore } : a));
+      await pb.collection('attempts').update(att.id, payload);
+      setAttempts(prev => prev.map(a => a.id === att.id ? { ...a, ...payload } : a));
     } catch (error) { console.error(error); }
   };
 
@@ -1111,50 +999,20 @@ const MonitoringPage = () => {
     try {
       const studentAttempts = attempts.filter(a => a.studentId === studentId || (a as any).student_id === studentId);
       const att = studentAttempts.sort((a, b) => new Date(b.created).getTime() - new Date(a.created).getTime())[0];
-      if (!att) return;
+      if (!att || !pb) return;
 
-      // Get current overrides and remove the specific question
-      let currentOverrides: Record<string, boolean> = {};
-      try {
-        const fromField = typeof att.overrides === 'string' ? JSON.parse(att.overrides) : (att.overrides || {});
-        const fromAnswers = (att.answers as any)?.__overrides__ || {};
-        currentOverrides = { ...fromField, ...fromAnswers };
-      } catch (e) { currentOverrides = {}; }
-
+      const fullAtt = att.answers !== undefined ? att : await pb.collection('attempts').getOne(att.id);
+      const currentOverrides = extractOverrides(fullAtt);
       const newOverrides = { ...currentOverrides };
       delete newOverrides[qId];
+      delete newOverrides[`${qId}__blanks`];
 
-      // Recalculate score without the override
-      const sisAnswers = att.answers || {};
+      const sisAnswers = fullAtt.answers || {};
       const targetQuestions = getTargetQuestions(monitorQuestions, sisAnswers, monitorRoom?.max_questions);
-      let objCorrect = 0, objTotal = 0, essCorrect = 0, essTotal = 0;
+      const { payload } = buildAttemptScoreUpdatePayload(fullAtt, targetQuestions, newOverrides);
 
-      targetQuestions.forEach((q: any) => {
-        const type = q.type || "pilihan_ganda";
-        const isEssay = type === "uraian";
-        const itemCorrect = checkAns(q, sisAnswers[q.id], newOverrides);
-        if (isEssay) { essTotal++; if (itemCorrect) essCorrect++; }
-        else { objTotal++; if (itemCorrect) objCorrect++; }
-      });
-
-      let finalScore: number;
-      if (essTotal === 0) {
-        finalScore = objTotal > 0 ? Math.round((objCorrect / objTotal) * 100) : 0;
-      } else {
-        const objScore = objTotal > 0 ? (objCorrect / objTotal) * 100 : 0;
-        const essScore = essTotal > 0 ? (essCorrect / essTotal) * 100 : 0;
-        finalScore = Math.round(objScore * 0.6 + essScore * 0.4);
-      }
-
-      if (!pb) return;
-      const updatedAnswers = { ...(att.answers || {}), __overrides__: newOverrides };
-      await pb.collection('attempts').update(att.id, {
-        overrides: newOverrides,
-        answers: updatedAnswers,
-        score: finalScore
-      });
-
-      setAttempts(prev => prev.map(a => a.id === att.id ? { ...a, overrides: newOverrides, answers: updatedAnswers, score: finalScore } : a));
+      await pb.collection('attempts').update(att.id, payload);
+      setAttempts(prev => prev.map(a => a.id === att.id ? { ...a, ...payload } : a));
     } catch (error) { console.error(error); }
   };
 
@@ -1166,6 +1024,31 @@ const MonitoringPage = () => {
 
   // ⚡ Quick Grade (paste tabel dari Excel/Sheets)
   const [quickGradeOpen, setQuickGradeOpen] = useState(false);
+  const [smartGradeOpen, setSmartGradeOpen] = useState(false);
+
+  const handleBlankGrade = async (studentId: string, qId: string, blankId: string, isCorrect: boolean) => {
+    try {
+      const studentAttempts = attempts.filter(a => a.studentId === studentId || (a as any).student_id === studentId);
+      const att = studentAttempts.sort((a, b) => new Date(b.created).getTime() - new Date(a.created).getTime())[0];
+      if (!att || !pb) return;
+
+      const fullAtt = att.answers !== undefined ? att : await pb.collection('attempts').getOne(att.id);
+      const currentOverrides = extractOverrides(fullAtt);
+      const prevBlanks = getBlankOverrides(currentOverrides, qId);
+      const newOverrides: Record<string, any> = {
+        ...currentOverrides,
+        [`${qId}__blanks`]: { ...prevBlanks, [blankId]: isCorrect },
+      };
+      delete newOverrides[qId];
+
+      const sisAnswers = fullAtt.answers || {};
+      const targetQuestions = getTargetQuestions(monitorQuestions, sisAnswers, monitorRoom?.max_questions);
+      const { payload } = buildAttemptScoreUpdatePayload(fullAtt, targetQuestions, newOverrides);
+
+      await pb.collection('attempts').update(att.id, payload);
+      setAttempts(prev => prev.map(a => a.id === att.id ? { ...a, ...payload } : a));
+    } catch (error) { console.error(error); }
+  };
 
 
   const handleEditAnswer = async (newAnswer: string) => {
@@ -1264,16 +1147,71 @@ const MonitoringPage = () => {
     const att = studentAttempts.sort((a, b) => new Date(b.created).getTime() - new Date(a.created).getTime())[0];
     if (!att) return;
 
-    const studentAnswer = att.answers?.[qId];
+    const fullAtt = att.answers !== undefined ? att : await pb.collection('attempts').getOne(att.id);
+    const studentAnswer = fullAtt.answers?.[qId];
+    const canonicalType = getCanonicalQuestionType(q);
+
+    if (canonicalType === "isian_rumpang") {
+      if (!studentAnswer || typeof studentAnswer !== "object") {
+        await handleManualGrade(studentId, qId, false);
+        return;
+      }
+      setAiGradingId(`${studentId}_${qId}`);
+      try {
+        const blanks = q.blanks || q.choices?.blanks || [];
+        const blankInputs = blanks.map((bl: any, bIdx: number) => {
+          const bid = String(bl.id ?? bIdx);
+          const acc = Array.isArray(bl.answers)
+            ? bl.answers.map(String)
+            : bl.answers != null
+              ? splitAnswerAlternatives(String(bl.answers))
+              : [];
+          return {
+            id: bid,
+            label: `Rumpang [[${bIdx + 1}]]`,
+            expectedKeys: acc,
+            studentAnswer: String((studentAnswer as any)?.[bid] ?? "").trim(),
+          };
+        });
+        const passage = stripHtmlToPlain(q.rumpangText || q.choices?.text || q.text || "");
+        const results = await gradeClozeBlanksWithAI(pb, passage, blankInputs);
+
+        const currentOverrides = extractOverrides(fullAtt);
+        const nextBlankOvr: Record<string, boolean> = {};
+        results.forEach((r) => { nextBlankOvr[r.id] = r.isCorrect; });
+        const newOverrides: Record<string, any> = {
+          ...currentOverrides,
+          [`${qId}__blanks`]: nextBlankOvr,
+        };
+        delete newOverrides[qId];
+
+        const targetQuestions = getTargetQuestions(monitorQuestions, fullAtt.answers || {}, monitorRoom?.max_questions);
+        const { payload } = buildAttemptScoreUpdatePayload(fullAtt, targetQuestions, newOverrides);
+        await pb.collection('attempts').update(att.id, payload);
+        setAttempts(prev => prev.map(a => a.id === att.id ? { ...a, ...payload } : a));
+
+        const okCount = results.filter((r) => r.isCorrect).length;
+        showAlert(
+          `Rumpang: ${okCount}/${results.length} Benar`,
+          results.map((r, i) => `[${i + 1}] ${r.isCorrect ? "✓" : "✗"} ${r.reason}`).join(" • "),
+          okCount === results.length ? "success" : okCount > 0 ? "info" : "warning"
+        );
+      } catch (err: any) {
+        showAlert("Gagal", err.message || "AI tidak bisa menilai.", "danger");
+      } finally {
+        setAiGradingId(null);
+      }
+      return;
+    }
+
     if (!studentAnswer || (typeof studentAnswer === 'string' && !studentAnswer.trim())) {
-      handleManualGrade(studentId, qId, false);
+      await handleManualGrade(studentId, qId, false);
       return;
     }
 
     setAiGradingId(`${studentId}_${qId}`);
     try {
-      // Better text extraction: preserve meaningful content
-      const questionText = (q.text || "").replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+      const questionText = stripHtmlToPlain(q.text || "");
       const answerKey = q.answerKey || q.correctAnswer || "";
 
       const result = await gradeEssayWithAI(
@@ -1281,15 +1219,31 @@ const MonitoringPage = () => {
         questionText,
         String(studentAnswer).trim(),
         answerKey,
-        q.type === "isian_singkat" ? "isian_singkat" : "uraian"
+        canonicalType === "isian_singkat" ? "isian_singkat" : "uraian"
       );
 
-      await handleManualGrade(studentId, qId, result.isCorrect);
+      const savedVal: boolean | number = canonicalType === "isian_singkat"
+        ? result.isCorrect
+        : result.fractionalScore;
+
+      const currentOverrides = extractOverrides(fullAtt);
+      const newOverrides: Record<string, any> = { ...currentOverrides, [qId]: savedVal };
+      delete newOverrides[`${qId}__blanks`];
+      const prevFeedback = ((fullAtt.answers || {}).__aiFeedback__ || {}) as Record<string, any>;
+      const targetQuestions = getTargetQuestions(monitorQuestions, fullAtt.answers || {}, monitorRoom?.max_questions);
+      const { payload } = buildAttemptScoreUpdatePayload(fullAtt, targetQuestions, newOverrides, {
+        __aiFeedback__: {
+          ...prevFeedback,
+          [qId]: { score: result.score, feedback: result.feedback },
+        },
+      });
+      await pb.collection('attempts').update(att.id, payload);
+      setAttempts(prev => prev.map(a => a.id === att.id ? { ...a, ...payload } : a));
 
       showAlert(
-        result.isCorrect ? "✓ Benar" : "✗ Salah",
+        result.isCorrect ? "✓ Benar" : (result.score > 0 ? `Skor ${result.score}/100` : "✗ Salah"),
         `Skor: ${result.score}/100. ${result.feedback}`,
-        result.isCorrect ? "success" : "warning"
+        result.isCorrect ? "success" : (result.score > 0 ? "info" : "warning")
       );
     } catch (err: any) {
       showAlert("Gagal", err.message || "AI tidak bisa menilai.", "danger");
@@ -1690,6 +1644,13 @@ const MonitoringPage = () => {
                       Aksi Serentak
                     </DropdownMenuLabel>
                     <DropdownMenuItem
+                      onClick={() => setSmartGradeOpen(true)}
+                      className="cursor-pointer gap-2 py-1.5 text-xs font-medium text-sky-700 dark:text-sky-400 focus:text-sky-700"
+                    >
+                      <Sparkles className="h-3.5 w-3.5 text-sky-600 shrink-0" />
+                      <span>Koreksi Cerdas &amp; AI</span>
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
                       onClick={handleOpenReopenAllFinishedDialog}
                       className="cursor-pointer gap-2 py-1.5 text-xs font-medium text-emerald-700 dark:text-emerald-400 focus:text-emerald-700"
                     >
@@ -1878,6 +1839,7 @@ const MonitoringPage = () => {
               handleResetSession={handleResetSession}
               handleResetCheatCount={handleResetCheatCount}
               handleManualGrade={handleManualGrade}
+              handleBlankGrade={handleBlankGrade}
               handleClearOverride={handleClearOverride}
               handleAIGrade={handleAIGrade}
               setEditAnswerDialog={setEditAnswerDialog}
@@ -1952,8 +1914,8 @@ const MonitoringPage = () => {
                     <div>
                       <div className="text-[11px] text-neutral-500 dark:text-neutral-400">Sisa Waktu</div>
                       <div className="mt-0.5">
-                        {inspectedAttempt?.status === "ongoing" ? (
-                          <StudentTimer attempt={inspectedAttempt} room={monitorRoom} />
+                        {inspectedAttempt ? (
+                          <StudentTimer attempt={inspectedAttempt} room={monitorRoom} mode="remaining" />
                         ) : (
                           <span className="text-neutral-400 font-mono text-[11px]">--:--</span>
                         )}
@@ -2000,24 +1962,46 @@ const MonitoringPage = () => {
                     </div>
                     <div>
                       <div className="text-[11px] text-neutral-500 dark:text-neutral-400">Pelanggaran</div>
-                      <div className="mt-0.5 flex items-center gap-1.5">
-                        {(inspectedAttempt?.cheatCount || 0) > 0 ? (
-                          <>
-                            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded text-[10px] font-mono font-bold bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/20">
-                              <ShieldAlert className="h-3 w-3" />
-                              <span>{inspectedAttempt.cheatCount}x</span>
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => handleResetCheatCount(inspectedAttempt.id)}
-                              className="text-[10px] text-amber-600 dark:text-amber-400 hover:underline cursor-pointer"
-                            >
-                              Reset
-                            </button>
-                          </>
-                        ) : (
-                          <span className="text-neutral-400 font-mono text-[11px]">0x (Aman)</span>
-                        )}
+                      <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
+                        {(() => {
+                          const sisAnswers = inspectedAttempt
+                            ? (detailAnswers[inspectedAttempt.id] || answersList[inspectedStudent.id] || inspectedAttempt.answers)
+                            : undefined;
+                          const cheatMeta = getCheatMeta(inspectedAttempt, sisAnswers);
+                          if (cheatMeta.total <= 0) {
+                            return <span className="text-neutral-400 font-mono text-[11px]">0x (Aman)</span>;
+                          }
+                          return (
+                            <>
+                              <span
+                                className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded text-[10px] font-mono font-bold bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/20"
+                                title={
+                                  cheatMeta.unlockCount > 0
+                                    ? `${cheatMeta.total}x total (aktif ${cheatMeta.active}x, dibuka ${cheatMeta.unlockCount}x)`
+                                    : `${cheatMeta.total}x pelanggaran tercatat`
+                                }
+                              >
+                                <ShieldAlert className="h-3 w-3" />
+                                <span>{cheatMeta.total}x</span>
+                              </span>
+                              {cheatMeta.unlockCount > 0 && (
+                                <span className="text-[10px] font-mono text-neutral-500 dark:text-neutral-400">
+                                  (Dibuka {cheatMeta.unlockCount}x)
+                                </span>
+                              )}
+                              {(cheatMeta.active > 0 || inspectedAttempt?.status === "LOCKED") && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleResetCheatCount(inspectedAttempt.id)}
+                                  className="text-[10px] text-amber-600 dark:text-amber-400 hover:underline cursor-pointer"
+                                  title="Reset batas kunci siklus aktif tanpa menghapus total riwayat pelanggaran"
+                                >
+                                  Reset Batas
+                                </button>
+                              )}
+                            </>
+                          );
+                        })()}
                       </div>
                     </div>
                   </InspectorGrid>
@@ -2132,6 +2116,21 @@ const MonitoringPage = () => {
         monitorQuestions={monitorQuestions}
         monitorRoom={monitorRoom}
         setAttempts={setAttempts}
+        showAlert={showAlert}
+      />
+
+      {/* Koreksi Cerdas & AI (Isian, Rumpang, Uraian, Hitung Ulang) */}
+      <SmartGradeDialog
+        open={smartGradeOpen}
+        onOpenChange={setSmartGradeOpen}
+        pb={pb}
+        roomId={roomId || monitorRoom?.id || null}
+        room={monitorRoom}
+        students={effectiveStudents}
+        attempts={attempts}
+        questions={monitorQuestions}
+        setAttempts={setAttempts}
+        onQuestionsUpdated={setMonitorQuestions}
         showAlert={showAlert}
       />
 

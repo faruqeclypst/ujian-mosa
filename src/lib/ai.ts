@@ -1932,85 +1932,278 @@ Hanya JSON murni.`;
 
 
 // ═══════════════════════════════════════════════════════════════════════════════
-// 🎓 AI Essay/Short Answer Grading
+// 🎓 AI Essay, Short Answer & Cloze Grading
 // ═══════════════════════════════════════════════════════════════════════════════
 export interface AIGradeResult {
   isCorrect: boolean;
   score: number; // 0-100
+  fractionalScore: number; // 0-1
   feedback: string;
 }
+
+const fetchAIWithJsonFallback = async (
+  pb: PocketBase,
+  messages: Array<{ role: "system" | "user" | "assistant"; content: string }>,
+  maxTokens: number,
+  temperature = 0.2,
+  signal?: AbortSignal
+): Promise<string> => {
+  try {
+    return await fetchAI({ pb, messages, maxTokens, temperature, jsonMode: true, signal });
+  } catch (jsonModeErr: any) {
+    if (jsonModeErr?.name === "AbortError" || jsonModeErr?.message?.includes("AI_RATE_LIMIT")) {
+      throw jsonModeErr;
+    }
+    return await fetchAI({ pb, messages, maxTokens, temperature, jsonMode: false, signal });
+  }
+};
 
 export const gradeEssayWithAI = async (
   pb: PocketBase,
   question: string,
   studentAnswer: string,
   answerKey: string,
-  type: "isian_singkat" | "uraian" = "uraian"
+  type: "isian_singkat" | "uraian" = "uraian",
+  signal?: AbortSignal
 ): Promise<AIGradeResult> => {
   try {
     if (!studentAnswer?.trim()) {
-      return { isCorrect: false, score: 0, feedback: "Siswa tidak menjawab." };
+      return { isCorrect: false, score: 0, fractionalScore: 0, feedback: "Siswa tidak menjawab." };
     }
 
     const systemPrompt = type === "isian_singkat"
       ? `Anda adalah penilai ujian isian singkat. Periksa apakah jawaban siswa BENAR atau SALAH.
 ATURAN PENILAIAN:
 - Jawaban BENAR jika secara substansi/makna SAMA dengan kunci jawaban.
-- Toleransi: typo kecil (1-2 huruf), sinonim, singkatan umum, huruf besar/kecil, spasi → tetap BENAR.
-- Jawaban SALAH hanya jika maknanya BERBEDA dari kunci.
-- Jika kunci jawaban kosong/tidak ada, nilai berdasarkan relevansi dengan pertanyaan.
+- Toleransi: typo ringan (1-2 huruf), variasi imbuhan/kata benda-kerja yang bermakna sama dalam konteks soal, transliterasi istilah asing/Arab, ekuivalensi angka/pecahan, sinonim tepat, huruf besar/kecil, spasi -> tetap BENAR.
+- Jawaban SALAH hanya jika maknanya/konsepnya BERBEDA dari kunci.
+- Jika kunci jawaban kosong/tidak ada, nilai berdasarkan ketepatan dengan pertanyaan.
 Balas HANYA dengan JSON: {"isCorrect":true,"score":100,"feedback":"alasan"} atau {"isCorrect":false,"score":0,"feedback":"alasan"}`
-      : `Anda adalah penilai ujian essay profesional. Nilai jawaban siswa berdasarkan pedoman penilaian.
+      : `Anda adalah penilai ujian uraian/esai profesional. Nilai jawaban siswa secara proporsional (0-100) berdasarkan pedoman penilaian.
 ATURAN:
-- Jika jawaban menyentuh poin-poin utama dari pedoman → BENAR (score >= 60).
+- Beri skor proporsional 0-100 sesuai kelengkapan poin jawaban terhadap pedoman/pertanyaan (misal: 0=tidak relevan, 25=sangat kurang, 40=kurang, 60=cukup/sebagian, 80=baik/hampir lengkap, 90-100=tepat & lengkap).
 - Tidak perlu kata-kata persis sama, yang penting substansi/konsep benar.
-- Skor: 0=tidak relevan, 40=kurang, 60=cukup, 80=baik, 100=sempurna.
-- isCorrect = true jika score >= 50.
+- isCorrect = true jika score >= 60.
 Balas HANYA dengan JSON: {"isCorrect":true,"score":80,"feedback":"umpan balik singkat"}`;
 
     const userPrompt = `PERTANYAAN:\n${question}\n\nKUNCI JAWABAN:\n${answerKey || "(Tidak ada kunci khusus - nilai berdasarkan relevansi)"}\n\nJAWABAN SISWA:\n${studentAnswer}\n\nNilai jawaban di atas. Balas HANYA JSON, tanpa teks lain.`;
 
-    let content: string;
-    try {
-      // Try with JSON mode first
-      content = await fetchAI({
-        pb,
-        messages: [
-          { role: "system", content: systemPrompt },
-          { role: "user", content: userPrompt }
-        ],
-        maxTokens: 200,
-        temperature: 0.2,
-        jsonMode: true
-      });
-    } catch (jsonModeErr: any) {
-      // If JSON mode fails, retry without it
-      if (jsonModeErr.message?.includes("AI_RATE_LIMIT")) throw jsonModeErr;
-      content = await fetchAI({
-        pb,
-        messages: [
-          { role: "system", content: systemPrompt },
-          { role: "user", content: userPrompt }
-        ],
-        maxTokens: 200,
-        temperature: 0.2,
-        jsonMode: false
-      });
-    }
+    const content = await fetchAIWithJsonFallback(
+      pb,
+      [
+        { role: "system", content: systemPrompt },
+        { role: "user", content: userPrompt }
+      ],
+      250,
+      0.2,
+      signal
+    );
 
     const parsed = robustJSONParse(content);
+    const rawScore = Number(parsed?.score);
+    const cleanScore = Number.isFinite(rawScore)
+      ? Math.min(100, Math.max(0, Math.round(rawScore)))
+      : ((parsed?.isCorrect ?? parsed?.is_correct) ? 100 : 0);
+    const isCorrect = type === "isian_singkat"
+      ? Boolean(parsed?.isCorrect ?? parsed?.is_correct ?? (cleanScore >= 50))
+      : Boolean(parsed?.isCorrect ?? parsed?.is_correct ?? (cleanScore >= 60));
+
     return {
-      isCorrect: parsed.isCorrect ?? parsed.is_correct ?? (parsed.score >= 50),
-      score: Math.min(100, Math.max(0, parsed.score || 0)),
-      feedback: parsed.feedback || parsed.umpan_balik || ""
+      isCorrect,
+      score: cleanScore,
+      fractionalScore: type === "isian_singkat" ? (isCorrect ? 1 : 0) : Math.round(cleanScore) / 100,
+      feedback: parsed?.feedback || parsed?.umpan_balik || ""
     };
   } catch (err: any) {
+    if (err?.name === "AbortError") throw err;
     console.error("AI Grade Error:", err);
     if (err.message?.includes("AI_RATE_LIMIT")) {
       throw new Error("Kuota AI habis. Coba lagi nanti.");
     }
     throw new Error("Gagal menilai dengan AI: " + (err.message || ""));
   }
+};
+
+export interface ClozeBlankAICheckInput {
+  id: string;
+  label: string;
+  expectedKeys: string[];
+  studentAnswer: string;
+}
+
+export interface ClozeBlankAICheckResult {
+  id: string;
+  isCorrect: boolean;
+  reason: string;
+}
+
+/**
+ * Evaluate individual cloze blanks for one student with passage context.
+ */
+export const gradeClozeBlanksWithAI = async (
+  pb: PocketBase,
+  passageText: string,
+  blanks: ClozeBlankAICheckInput[],
+  signal?: AbortSignal
+): Promise<ClozeBlankAICheckResult[]> => {
+  if (blanks.length === 0) return [];
+  const nonEmpty = blanks.filter((b) => b.studentAnswer.trim() !== "");
+  if (nonEmpty.length === 0) {
+    return blanks.map((b) => ({ id: b.id, isCorrect: false, reason: "Kosong" }));
+  }
+
+  const systemPrompt = `Anda penilai soal isian rumpang (cloze). Periksa tiap jawaban rumpang siswa terhadap konteks bacaan dan kunci jawaban.
+ATURAN:
+- Terima (isCorrect=true) jika maknanya sama dengan kunci dalam konteks kalimat, termasuk typo ringan (1-2 huruf/huruf dobel), variasi imbuhan yang masih tepat (mis. membunuh/pembunuhan), variasi ejaan/transliterasi istilah asing/Arab (mis. ashabul furud/ashabul furudh/ashhabul furudh, wala/wala'), ekuivalensi angka/pecahan (1/2, setengah), atau sinonim tepat.
+- Tolak (isCorrect=false) jika konsep/artinya berbeda atau angka berbeda.
+Balas HANYA JSON: {"results":[{"id":"1","isCorrect":true,"reason":"alasan singkat"}]}`;
+
+  const userPrompt = `TEKS BACAAN:\n${passageText}\n\nDAFTAR RUMPANG YANG DINILAI:\n${nonEmpty.map((b) => `- ID "${b.id}" (${b.label}) | Kunci: [${b.expectedKeys.join(", ")}] | Jawaban siswa: "${b.studentAnswer}"`).join("\n")}\n\nBalas HANYA JSON.`;
+
+  try {
+    const content = await fetchAIWithJsonFallback(
+      pb,
+      [
+        { role: "system", content: systemPrompt },
+        { role: "user", content: userPrompt }
+      ],
+      Math.min(800, 120 + nonEmpty.length * 80),
+      0.15,
+      signal
+    );
+    const parsed = robustJSONParse(content);
+    const list = Array.isArray(parsed?.results) ? parsed.results : (Array.isArray(parsed) ? parsed : []);
+    const map = new Map<string, { isCorrect: boolean; reason: string }>();
+    for (const r of list) {
+      if (r && r.id != null) {
+        map.set(String(r.id), {
+          isCorrect: Boolean(r.isCorrect ?? r.is_correct ?? r.accepted),
+          reason: String(r.reason || r.feedback || "")
+        });
+      }
+    }
+    return blanks.map((b) => {
+      if (!b.studentAnswer.trim()) return { id: b.id, isCorrect: false, reason: "Kosong" };
+      const hit = map.get(String(b.id));
+      return hit
+        ? { id: b.id, isCorrect: hit.isCorrect, reason: hit.reason }
+        : { id: b.id, isCorrect: false, reason: "Tidak ada keputusan AI" };
+    });
+  } catch (err: any) {
+    if (err?.name === "AbortError") throw err;
+    if (err.message?.includes("AI_RATE_LIMIT")) {
+      throw new Error("Kuota AI habis. Coba lagi nanti.");
+    }
+    throw new Error("Gagal memeriksa rumpang dengan AI: " + (err.message || ""));
+  }
+};
+
+export interface ShortAnswerTriageCandidate {
+  id: string;
+  blankId?: string;
+  blankLabel?: string;
+  expectedKeys: string[];
+  studentText: string;
+  count: number;
+}
+
+export type TriageCategory = "typo" | "variation" | "synonym" | "wrong";
+
+export interface ShortAnswerTriageVerdict {
+  id: string;
+  accepted: boolean;
+  category: TriageCategory;
+  reason: string;
+}
+
+/**
+ * Batch-classify deduplicated unique student answers for isian_singkat / isian_rumpang.
+ * Sends at most ~30 unique variations per request to minimize token cost and guarantee consistency.
+ */
+export const triageUniqueShortAnswersWithAI = async (
+  pb: PocketBase,
+  questionText: string,
+  candidates: ShortAnswerTriageCandidate[],
+  onProgress?: (done: number, total: number) => void,
+  signal?: AbortSignal
+): Promise<ShortAnswerTriageVerdict[]> => {
+  if (candidates.length === 0) return [];
+
+  const CHUNK_SIZE = 30;
+  const verdictMap = new Map<string, ShortAnswerTriageVerdict>();
+  let processed = 0;
+
+  const systemPrompt = `Anda asisten koreksi ujian untuk soal isian singkat dan isian rumpang. Tugas Anda mengklasifikasikan setiap variasi jawaban unik siswa terhadap konteks soal dan kunci jawaban.
+ATURAN:
+- accepted=true jika jawaban layak diterima sebagai benar:
+  * category="typo": salah ketik ringan 1-2 huruf / huruf berulang / spasi (contoh: "pembunuhannn" untuk "pembunuhan", "ashhabul" untuk "ashabul").
+  * category="variation": variasi imbuhan/bentuk kata yang sama konteksnya, variasi transliterasi istilah Arab/asing, atau format angka/pecahan setara (contoh: "membunuh"<->"pembunuhan", "wala"<->"wala'", "ashabul furud"<->"ashabul furudh", "1/2"<->"setengah").
+  * category="synonym": sinonim atau istilah lain yang secara keilmuan sama persis dengan yang ditanyakan kalimat soal.
+- accepted=false, category="wrong" jika maknanya salah, konsep berbeda, tebakan meleset, atau angka nilainya berbeda.
+- Jangan mudah meloloskan jawaban yang salah konsep hanya karena mirip ejaan (mis. "hibah" != "wala", "1/3" != "1/2", "murtad" != "membunuh").
+Balas HANYA JSON: {"results":[{"id":"...","accepted":true,"category":"typo","reason":"alasan singkat max 8 kata"}]}`;
+
+  for (let i = 0; i < candidates.length; i += CHUNK_SIZE) {
+    if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+    const chunk = candidates.slice(i, i + CHUNK_SIZE);
+
+    const lines = chunk.map((c) => {
+      const slot = c.blankLabel ? `[${c.blankLabel}] ` : "";
+      return `- id="${c.id}" | ${slot}Kunci: [${c.expectedKeys.join(", ") || "-"}] | Jawaban siswa: "${c.studentText}" (${c.count} siswa)`;
+    });
+
+    const userPrompt = `KONTEKS SOAL:\n${questionText}\n\nVARIASI JAWABAN UNIK YANG PERLU DICEK:\n${lines.join("\n")}\n\nNilai setiap id di atas. Balas HANYA JSON.`;
+
+    try {
+      const content = await fetchAIWithJsonFallback(
+        pb,
+        [
+          { role: "system", content: systemPrompt },
+          { role: "user", content: userPrompt }
+        ],
+        Math.min(1800, 180 + chunk.length * 48),
+        0.1,
+        signal
+      );
+
+      const parsed = robustJSONParse(content);
+      const arr = Array.isArray(parsed?.results) ? parsed.results : (Array.isArray(parsed) ? parsed : []);
+      for (const item of arr) {
+        if (item && item.id != null) {
+          const catRaw = String(item.category || "").toLowerCase();
+          const accepted = Boolean(item.accepted ?? item.isCorrect ?? item.is_correct);
+          const category: TriageCategory =
+            catRaw === "typo" || catRaw === "variation" || catRaw === "synonym" || catRaw === "wrong"
+              ? (catRaw as TriageCategory)
+              : (accepted ? "variation" : "wrong");
+          verdictMap.set(String(item.id), {
+            id: String(item.id),
+            accepted,
+            category,
+            reason: String(item.reason || item.feedback || "")
+          });
+        }
+      }
+    } catch (err: any) {
+      if (err?.name === "AbortError") throw err;
+      if (err.message?.includes("AI_RATE_LIMIT")) {
+        throw new Error("Kuota AI habis. Coba lagi nanti.");
+      }
+      throw new Error("Gagal memproses cek AI batch: " + (err.message || ""));
+    }
+
+    processed += chunk.length;
+    onProgress?.(processed, candidates.length);
+  }
+
+  return candidates.map((c) => (
+    verdictMap.get(c.id) || {
+      id: c.id,
+      accepted: false,
+      category: "wrong",
+      reason: "Tidak ada keputusan AI"
+    }
+  ));
 };
 
 // ═══════════════════════════════════════════════════════════════════════════════

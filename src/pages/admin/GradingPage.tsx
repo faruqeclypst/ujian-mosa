@@ -1,39 +1,23 @@
 import { useState, useEffect, useCallback, useMemo } from "react";
 import { useNavigate, useSearchParams, Link } from "react-router-dom";
-import { ArrowLeft, BookOpen, FileSpreadsheet, RefreshCw, BarChart2, ChevronRight, Download, Award, GitBranch } from "lucide-react";
+import { ArrowLeft, BookOpen, FileSpreadsheet, RefreshCw, BarChart2, ChevronRight, Download, Award, GitBranch, Sparkles } from "lucide-react";
 import * as XLSX from "xlsx-js-style";
-import { Button } from "../../components/ui/button";
+import { NeonButton } from "../../components/ui/NeonButton";
 import { Skeleton } from "../../components/ui/skeleton";
 import { NeonTable, type NeonTableColumn } from "../../components/ui/NeonTable";
 import { NeonPageHeader } from "../../components/ui/NeonPageHeader";
 import { NeonStatGrid, NeonStatCard } from "../../components/ui/NeonStats";
 import { ExamRoomPicker } from "../../components/common/ExamRoomPicker";
+import { SmartGradeDialog } from "../../components/dialogs/SmartGradeDialog";
 import { useTenant } from "../../context/TenantContext";
 import { useExamData } from "../../context/ExamDataContext";
 import { useToast } from "../../components/ui/toast";
 import { cn } from "../../lib/utils";
-
-const isFuzzyMatch = (studentAns: any, correctKey: string) => {
-  if (typeof studentAns !== "string" || !correctKey) return false;
-  const stripHtml = (s: string) => s.replace(/<[^>]*>/g, '');
-  const sAns = stripHtml(studentAns).trim().toLowerCase().replace(/[^a-z0-9]/g, "");
-  const cKey = stripHtml(correctKey).trim().toLowerCase().replace(/[^a-z0-9]/g, "");
-  if (sAns === cKey) return true;
-  if (!sAns || !cKey) return false;
-  if (sAns.includes(cKey) || cKey.includes(sAns)) return true;
-  if (cKey.length < 3) return sAns === cKey;
-  const distance = (a: string, b: string) => {
-    const matrix = Array(b.length + 1).fill(null).map(() => Array(a.length + 1).fill(null));
-    for (let i = 0; i <= a.length; i++) matrix[0][i] = i;
-    for (let j = 0; j <= b.length; j++) matrix[j][0] = j;
-    for (let j = 1; j <= b.length; j++) { for (let i = 1; i <= a.length; i++) { const cost = a[i - 1] === b[j - 1] ? 0 : 1; matrix[j][i] = Math.min(matrix[j][i - 1] + 1, matrix[j - 1][i] + 1, matrix[j - 1][i - 1] + cost); } }
-    return matrix[b.length][a.length];
-  };
-  const dist = distance(sAns, cKey);
-  const maxLen = Math.max(sAns.length, cKey.length);
-  const maxAllowed = maxLen > 10 ? 3 : (maxLen > 6 ? 2 : (maxLen >= 4 ? 1 : 0));
-  return dist <= maxAllowed;
-};
+import {
+  calculateAttemptTotals,
+  extractOverrides,
+  isEssayQuestion,
+} from "../../lib/gradingCore";
 
 const GradingPage = () => {
   const navigate = useNavigate();
@@ -50,6 +34,7 @@ const GradingPage = () => {
   const [attempts, setAttempts] = useState<any[]>([]);
   const [searchQuery, setSearchQuery] = useState("");
   const [classFilter, setClassFilter] = useState("all");
+  const [smartGradeOpen, setSmartGradeOpen] = useState(false);
 
   const loadData = useCallback(async () => {
     if (!pb || !roomId) return;
@@ -119,8 +104,8 @@ const GradingPage = () => {
       });
 
       setQuestions(mapped.sort((a: any, b: any) => {
-        const aIsEssay = a.type === "isian_singkat" || a.type === "uraian";
-        const bIsEssay = b.type === "isian_singkat" || b.type === "uraian";
+        const aIsEssay = isEssayQuestion(a);
+        const bIsEssay = isEssayQuestion(b);
         if (aIsEssay && !bIsEssay) return 1;
         if (!aIsEssay && bIsEssay) return -1;
         return 0;
@@ -144,9 +129,9 @@ const GradingPage = () => {
     }
   }, [roomId, loadData]);
 
-  // Scoring helpers
-  const objectiveQuestions = useMemo(() => questions.filter(q => q.type !== "isian_singkat" && q.type !== "uraian"), [questions]);
-  const essayQuestions = useMemo(() => questions.filter(q => q.type === "isian_singkat" || q.type === "uraian"), [questions]);
+  // Scoring helpers: only uraian is subjective; isian_singkat & isian_rumpang are objective
+  const objectiveQuestions = useMemo(() => questions.filter(q => !isEssayQuestion(q)), [questions]);
+  const essayQuestions = useMemo(() => questions.filter(q => isEssayQuestion(q)), [questions]);
   const hasEssay = essayQuestions.length > 0;
 
   const roomClassLabel = useMemo(() => {
@@ -164,142 +149,13 @@ const GradingPage = () => {
       return { objScore: 0, essScore: 0, finalScore: 0, objCorrect: 0, essCorrect: 0, essGraded: 0, objTotal: defaultObjTotal, essTotal: essayQuestions.length };
     }
     const answers = att.answers || {};
-    const overrides = att.overrides || (answers as any)?.__overrides__ || {};
+    const overrides = extractOverrides(att);
     const studentOrder = answers.__order__ || (answers as any)?.__meta?.questionOrder;
     const targetQuestions = Array.isArray(studentOrder) && studentOrder.length > 0
       ? questions.filter(q => studentOrder.includes(q.id))
       : (room?.max_questions && room.max_questions > 0 ? questions.slice(0, room.max_questions) : questions);
 
-    const studentObjQuestions = targetQuestions.filter(q => q.type !== "isian_singkat" && q.type !== "uraian");
-    const studentEssQuestions = targetQuestions.filter(q => q.type === "isian_singkat" || q.type === "uraian");
-    const studentHasEssay = studentEssQuestions.length > 0;
-
-    let objCorrect = 0;
-    studentObjQuestions.forEach(q => {
-      let qScore = 0;
-      if (overrides[q.id] !== undefined) {
-        qScore = overrides[q.id] === true ? 1 : (typeof overrides[q.id] === 'number' ? overrides[q.id] : 0);
-      } else {
-        const a = answers[q.id];
-        if (!a) return;
-        const t = q.type;
-        if (t === "pilihan_ganda") {
-          const ck = Object.keys(q.choices || {}).find(k => k.toLowerCase() === String(a).toLowerCase());
-          qScore = ck ? (q.choices[ck].isCorrect === true ? 1 : 0) : 0;
-        } else if (t === "benar_salah") {
-          const sts = q.statements || q.choices?.statements || [];
-          if (sts.length > 0) {
-            let stCorrect = 0;
-            sts.forEach((st: any) => {
-              const expected = (st.answer || "benar").toLowerCase();
-              const given = (a?.[st.id] || "").toLowerCase();
-              if (given === expected) stCorrect++;
-            });
-            qScore = stCorrect / sts.length;
-          } else {
-            const ck = Object.keys(q.choices || {}).find(k => k.toLowerCase() === String(a).toLowerCase());
-            qScore = ck ? (q.choices[ck].isCorrect === true ? 1 : 0) : 0;
-          }
-        } else if (t === "pilihan_ganda_kompleks") {
-          const ck = Object.keys(q.choices || {}).filter(k => q.choices[k].isCorrect).map(k => k.toLowerCase());
-          const sk = Array.isArray(a) ? a.map((k: any) => String(k).toLowerCase()) : [];
-          const correctChosen = sk.filter(k => ck.includes(k));
-          const wrongChosen = sk.filter(k => !ck.includes(k));
-          qScore = ck.length > 0 ? Math.max(0, correctChosen.length - wrongChosen.length) / ck.length : 0;
-        } else if (t === "menjodohkan") {
-          const pairs = q.pairs || [];
-          qScore = pairs.length > 0 && pairs.every((p: any) => a[p.id] === p.right) ? 1 : 0;
-        } else if (t === "urutkan" || t === "drag_drop") {
-          const co = (q.items || []).map((it: any) => it.id);
-          qScore = Array.isArray(a) && a.length === co.length && a.every((v: any, i: number) => v === co[i]) ? 1 : 0;
-        } else if (t === "klasifikasi" || t === "matriks") {
-          const kstmts = q.statements || q.choices?.statements || [];
-          if (kstmts.length > 0 && a !== null && typeof a === "object" && !Array.isArray(a)) {
-            let kCorr = 0;
-            kstmts.forEach((st: any) => {
-              const sid = String(st.id ?? "");
-              if (!sid) return;
-              if (String(a[sid] ?? "") === String(st.answer ?? "")) kCorr++;
-            });
-            qScore = kCorr / kstmts.length;
-          }
-        } else if (t === "isian_rumpang") {
-          const blanks = q.blanks || q.choices?.blanks || [];
-          if (blanks.length > 0 && a !== null && typeof a === "object" && !Array.isArray(a)) {
-            let bCorr = 0;
-            blanks.forEach((bl: any) => {
-              const bid = String(bl.id ?? "");
-              if (!bid) return;
-              let given = String(a[bid] ?? "").trim();
-              const cs = bl.caseSensitive === true;
-              if (!cs) given = given.toLowerCase();
-              if (!given) return;
-              const acc = Array.isArray(bl.answers) ? bl.answers : (bl.answers != null ? [bl.answers] : []);
-              for (const ac of acc) {
-                let exp = String(ac ?? "").trim();
-                if (!cs) exp = exp.toLowerCase();
-                if (exp && given === exp) { bCorr++; break; }
-              }
-            });
-            qScore = bCorr / blanks.length;
-          }
-        } else if (t === "hotspot") {
-          const areas = q.areas || q.choices?.areas || [];
-          const hmode = String(q.hotspotMode || q.choices?.mode || "any").toLowerCase();
-          const inArea = (px: number, py: number, ar: any) => {
-            const ax = Number(ar.x), ay = Number(ar.y), aw = Number(ar.w), ah = Number(ar.h);
-            if (isNaN(ax) || isNaN(ay) || isNaN(aw) || isNaN(ah)) return false;
-            return px >= ax && px <= ax + aw && py >= ay && py <= ay + ah;
-          };
-          if (areas.length > 0) {
-            if (hmode === "all") {
-              const pts = Array.isArray(a) ? a : [];
-              let hit = 0;
-              for (const ar of areas) {
-                for (const pt of pts) {
-                  const px = Number(pt?.x), py = Number(pt?.y);
-                  if (!isNaN(px) && !isNaN(py) && inArea(px, py, ar || {})) { hit++; break; }
-                }
-              }
-              qScore = hit / areas.length;
-            } else {
-              let hx = NaN, hy = NaN;
-              if (a !== null && typeof a === "object" && !Array.isArray(a)) { hx = Number(a.x); hy = Number(a.y); }
-              if (!isNaN(hx) && !isNaN(hy)) {
-                for (const ar of areas) { if (inArea(hx, hy, ar || {})) { qScore = 1; break; } }
-              }
-            }
-          }
-        }
-      }
-      objCorrect += qScore;
-    });
-
-    let essCorrect = 0, essGraded = 0;
-    studentEssQuestions.forEach(q => {
-      if (overrides[q.id] !== undefined) {
-        essGraded++;
-        if (overrides[q.id]) essCorrect++;
-      } else if (q.type === "isian_singkat" && answers[q.id]) {
-        essGraded++;
-        if (isFuzzyMatch(answers[q.id], q.answerKey)) essCorrect++;
-      }
-    });
-
-    const objScore = studentObjQuestions.length > 0 ? Math.round((objCorrect / studentObjQuestions.length) * 100) : 0;
-    const essScore = studentEssQuestions.length > 0 ? Math.round((essCorrect / studentEssQuestions.length) * 100) : 0;
-    const finalScore = !studentHasEssay ? objScore : Math.round(objScore * 0.6 + essScore * 0.4);
-
-    return {
-      objScore,
-      essScore,
-      finalScore,
-      objCorrect,
-      essCorrect,
-      essGraded,
-      objTotal: studentObjQuestions.length,
-      essTotal: studentEssQuestions.length
-    };
+    return calculateAttemptTotals(targetQuestions, answers, overrides);
   }, [questions, objectiveQuestions, essayQuestions, room]);
 
   const handleExportGrading = () => {
@@ -452,7 +308,7 @@ const GradingPage = () => {
           return (
             <div className="flex flex-col items-center justify-center font-mono py-1">
               <span className="text-xs font-bold text-neutral-900 dark:text-neutral-100">{objScore}</span>
-              <span className="text-[10px] text-neutral-400 dark:text-neutral-500">{Number(objCorrect.toFixed(1))}/{objTotal}</span>
+              <span className="text-[10px] text-neutral-400 dark:text-neutral-500">{Number(objCorrect.toFixed(2))}/{objTotal}</span>
             </div>
           );
         },
@@ -482,7 +338,7 @@ const GradingPage = () => {
           return (
             <div className="flex flex-col items-center justify-center font-mono py-1">
               <span className="text-xs font-bold text-purple-600 dark:text-purple-400">{essScore}</span>
-              <span className="text-[10px] text-neutral-400 dark:text-neutral-500">{essCorrect}/{essTotal}</span>
+              <span className="text-[10px] text-neutral-400 dark:text-neutral-500">{Number(essCorrect.toFixed(2))}/{essTotal}</span>
             </div>
           );
         },
@@ -635,6 +491,15 @@ const GradingPage = () => {
                 <RefreshCw className="h-3 w-3 text-neutral-400" />
                 <span className="font-sans font-medium text-neutral-500">Refresh</span>
               </button>
+              <NeonButton
+                variant="primary"
+                size="sm"
+                onClick={() => setSmartGradeOpen(true)}
+                title="Cek AI untuk isian singkat/rumpang/uraian dan hitung ulang nilai ruangan"
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                <span>Koreksi Cerdas &amp; AI</span>
+              </NeonButton>
             </>
           }
         />
@@ -749,6 +614,26 @@ const GradingPage = () => {
         />
 
       </div>
+
+      <SmartGradeDialog
+        open={smartGradeOpen}
+        onOpenChange={setSmartGradeOpen}
+        pb={pb}
+        roomId={roomId}
+        room={room}
+        students={eligibleStudents}
+        attempts={attempts}
+        questions={questions}
+        setAttempts={setAttempts}
+        onQuestionsUpdated={setQuestions}
+        showAlert={(title, description, type) =>
+          addToast({
+            title,
+            description,
+            type: (type === "danger" ? "error" : type) || "info",
+          })
+        }
+      />
     </div>
   );
 };

@@ -1,7 +1,9 @@
 import { TooltipProvider } from "./components/ui/tooltip";
-import { lazy, Suspense, useEffect } from "react";
+import { Suspense, useEffect, useState } from "react";
 import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { IconContext } from "@phosphor-icons/react";
+import { lazyWithRetry } from "./lib/lazyWithRetry";
+import { PageLoadingFallback, RouteErrorBoundary } from "./components/layout/RouteErrorBoundary";
 
 import AdminLayout from "./components/layout/AdminLayout";
 import LoadingScreen from "./components/layout/LoadingScreen";
@@ -24,43 +26,42 @@ import OfflineServerGuard from "./components/auth/OfflineServerGuard";
 import StudentLoginPage from "./pages/student/StudentLoginPage";
 import GoogleAuthCallbackPage from "./pages/GoogleAuthCallbackPage";
 
-const StudentDashboardPage = lazy(() => import("./pages/student/StudentDashboardPage"));
-const StudentProfilePage = lazy(() => import("./pages/student/StudentProfilePage"));
-const CBTPage = lazy(() => import("./pages/student/CBTPage"));
-const InterestSurveyPage = lazy(() => import("./pages/student/InterestSurveyPage"));
-const VerifyStudentCardPage = lazy(() => import("./pages/student/VerifyStudentCardPage"));
+const StudentDashboardPage = lazyWithRetry(() => import("./pages/student/StudentDashboardPage"));
+const StudentProfilePage = lazyWithRetry(() => import("./pages/student/StudentProfilePage"));
+const CBTPage = lazyWithRetry(() => import("./pages/student/CBTPage"));
+const InterestSurveyPage = lazyWithRetry(() => import("./pages/student/InterestSurveyPage"));
+const VerifyStudentCardPage = lazyWithRetry(() => import("./pages/student/VerifyStudentCardPage"));
 
 import NotFoundPage from "./pages/NotFoundPage";
 import { SplashScreen } from "@capacitor/splash-screen";
 import { Capacitor } from "@capacitor/core";
-import { useState } from "react";
 import { getAppId, isBrowserApp } from "./lib/appVariant";
 
 // Admin pages
-const DashboardPage = lazy(() => import("./pages/DashboardPage"));
-const TeachersPage = lazy(() => import("./pages/TeachersPage"));
-const SubjectsPage = lazy(() => import("./pages/SubjectsPage"));
-const ClassesPage = lazy(() => import("./pages/ClassesPage"));
-const StudentsPage = lazy(() => import("./pages/StudentsPage"));
-const PrintExamCardsPage = lazy(() => import("./pages/admin/PrintExamCardsPage"));
-const AlumniPage = lazy(() => import("./pages/AlumniPage"));
-const UsersPage = lazy(() => import("./pages/UsersPage"));
-const SettingsPage = lazy(() => import("./pages/SettingsPage"));
-const ExamsPage = lazy(() => import("./pages/admin/ExamsPage"));
-const QuestionsPage = lazy(() => import("./pages/admin/QuestionsPage"));
-const QuestionFormPage = lazy(() => import("./pages/admin/QuestionFormPage"));
-const ExamRoomsPage = lazy(() => import("./pages/admin/ExamRoomsPage"));
-const MonitoringPage = lazy(() => import("./pages/admin/MonitoringPage"));
-const GradingPage = lazy(() => import("./pages/admin/GradingPage"));
-const StudentGradingDetailPage = lazy(() => import("./pages/admin/StudentGradingDetailPage"));
-const GuidePage = lazy(() => import("./pages/admin/GuidePage"));
-const ItemAnalysisPage = lazy(() => import("./pages/admin/ItemAnalysisPage"));
-const TokenViewPage = lazy(() => import("./pages/TokenViewPage"));
-const SchoolInvoicePage = lazy(() => import("./pages/admin/SchoolInvoicePage"));
-const ServerStatusPage = lazy(() => import("./pages/admin/ServerStatusPage"));
-const ExamSimulatePage = lazy(() => import("./pages/admin/ExamSimulatePage"));
-const DownloadAppsPage = lazy(() => import("./pages/tenant/DownloadAppsPage"));
-const VerifyDocumentPage = lazy(() => import("./pages/public/VerifyDocumentPage"));
+const DashboardPage = lazyWithRetry(() => import("./pages/DashboardPage"));
+const TeachersPage = lazyWithRetry(() => import("./pages/TeachersPage"));
+const SubjectsPage = lazyWithRetry(() => import("./pages/SubjectsPage"));
+const ClassesPage = lazyWithRetry(() => import("./pages/ClassesPage"));
+const StudentsPage = lazyWithRetry(() => import("./pages/StudentsPage"));
+const PrintExamCardsPage = lazyWithRetry(() => import("./pages/admin/PrintExamCardsPage"));
+const AlumniPage = lazyWithRetry(() => import("./pages/AlumniPage"));
+const UsersPage = lazyWithRetry(() => import("./pages/UsersPage"));
+const SettingsPage = lazyWithRetry(() => import("./pages/SettingsPage"));
+const ExamsPage = lazyWithRetry(() => import("./pages/admin/ExamsPage"));
+const QuestionsPage = lazyWithRetry(() => import("./pages/admin/QuestionsPage"));
+const QuestionFormPage = lazyWithRetry(() => import("./pages/admin/QuestionFormPage"));
+const ExamRoomsPage = lazyWithRetry(() => import("./pages/admin/ExamRoomsPage"));
+const MonitoringPage = lazyWithRetry(() => import("./pages/admin/MonitoringPage"));
+const GradingPage = lazyWithRetry(() => import("./pages/admin/GradingPage"));
+const StudentGradingDetailPage = lazyWithRetry(() => import("./pages/admin/StudentGradingDetailPage"));
+const GuidePage = lazyWithRetry(() => import("./pages/admin/GuidePage"));
+const ItemAnalysisPage = lazyWithRetry(() => import("./pages/admin/ItemAnalysisPage"));
+const TokenViewPage = lazyWithRetry(() => import("./pages/TokenViewPage"));
+const SchoolInvoicePage = lazyWithRetry(() => import("./pages/admin/SchoolInvoicePage"));
+const ServerStatusPage = lazyWithRetry(() => import("./pages/admin/ServerStatusPage"));
+const ExamSimulatePage = lazyWithRetry(() => import("./pages/admin/ExamSimulatePage"));
+const DownloadAppsPage = lazyWithRetry(() => import("./pages/tenant/DownloadAppsPage"));
+const VerifyDocumentPage = lazyWithRetry(() => import("./pages/public/VerifyDocumentPage"));
 
 // Landing & SaaS pages
 import LandingPage from "./pages/landing/LandingPage";
@@ -71,10 +72,16 @@ import SchoolSuspendedPage from "./pages/landing/SchoolSuspendedPage";
 import SuperAdminLoginPage from "./pages/superadmin/SuperAdminLoginPage";
 import SuperAdminDashboard from "./pages/superadmin/SuperAdminDashboard";
 import SelectSchoolPage from "./pages/landing/SelectSchoolPage";
-const CustomBrowserPage = lazy(() => import("./pages/browser/CustomBrowserPage"));
+const CustomBrowserPage = lazyWithRetry(() => import("./pages/browser/CustomBrowserPage"));
 
 import { ExamDataProvider } from "./context/ExamDataContext";
 import CapacitorOverlay from "./components/auth/CapacitorOverlay";
+
+const isPreloaderVisible = () => {
+  if (typeof document === "undefined") return false;
+  const el = document.getElementById("preloader");
+  return Boolean(el && !el.classList.contains("preloader-hidden"));
+};
 
 // Helper to smoothly dismiss initial HTML preloader without flickering/restarting
 const hidePreloader = () => {
@@ -116,7 +123,7 @@ const StudentAuthGuard = ({ children }: { children: React.ReactNode }) => {
 
 const AdminOnlyRoute = ({ children }: { children: React.ReactNode }) => {
   const { role, loading } = useAuth();
-  if (loading) return null;
+  if (loading) return <PageLoadingFallback />;
   if (role !== "admin") return <Navigate to="/admin" replace />;
   return <>{children}</>;
 };
@@ -184,7 +191,7 @@ const SchoolAppContent = () => {
   }, [tenantLoading, isCurrentAuthLoading]);
 
   if (tenantLoading) {
-    return document.getElementById("preloader") ? null : <LoadingScreen />;
+    return isPreloaderVisible() ? null : <LoadingScreen />;
   }
   if (notFound || inactive) return <SchoolNotFoundPage />;
 
@@ -210,10 +217,11 @@ const SchoolAppContent = () => {
   return (
     <OfflineServerGuard>
       {isCurrentAuthLoading ? (
-        document.getElementById("preloader") ? null : <LoadingScreen />
+        isPreloaderVisible() ? null : <LoadingScreen />
       ) : (
-        <Suspense fallback={<LoadingScreen />}>
-          <Routes>
+        <RouteErrorBoundary resetKey={location.pathname + location.search}>
+          <Suspense fallback={<LoadingScreen />}>
+            <Routes>
             {/* Siswa — /exam */}
             <Route
               path="/exam"
@@ -322,6 +330,7 @@ const SchoolAppContent = () => {
             <Route path="*" element={<NotFoundPage />} />
           </Routes>
         </Suspense>
+        </RouteErrorBoundary>
       )}
     </OfflineServerGuard>
   );
@@ -339,6 +348,7 @@ import SuperAdminOfflineLicensesPage from "./pages/superadmin/SuperAdminOfflineL
 import PublicDocsPage from "./pages/docs/PublicDocsPage";
 
 const LandingContent = () => {
+  const location = useLocation();
   useEffect(() => {
     document.title = "EXAMKU: Platform CBT Online & Mandiri untuk Sekolah";
     updateFavicon("/favicon.png");
@@ -349,36 +359,38 @@ const LandingContent = () => {
   }, []);
 
   return (
-    <Suspense fallback={<LoadingScreen />}>
-      <Routes>
-        <Route path="/" element={<LandingPage />} />
-        <Route path="/daftar" element={<RegisterSchoolPage />} />
-        <Route path="/fitur" element={<FeaturesPage />} />
-        <Route path="/superadmin" element={<SuperAdminDashboard />} />
-        <Route path="/super_admin" element={<Navigate to="/superadmin" replace />} />
-        <Route path="/super_admin/*" element={<Navigate to="/superadmin" replace />} />
-        <Route path="/superadmin/offline-licenses" element={<SuperAdminOfflineLicensesPage />} />
-        <Route path="/superadmin/offline_licenses" element={<Navigate to="/superadmin/offline-licenses" replace />} />
-        <Route path="/superadmin/offline" element={<Navigate to="/superadmin/offline-licenses" replace />} />
-        <Route path="/superadmin/infra" element={<SuperAdminInfraPage />} />
-        <Route path="/superadmin/analytics" element={<SuperAdminAnalyticsPage />} />
-        <Route path="/superadmin/settings" element={<SuperAdminSettingsPage />} />
-        <Route path="/superadmin/invoice" element={<SuperAdminInvoicePage />} />
-        <Route path="/superadmin/multi-vps-docs" element={<SuperAdminMultiVpsDocsPage />} />
-        <Route path="/superadmin/docs" element={<Navigate to="/superadmin/multi-vps-docs" replace />} />
-        <Route path="/docs" element={<PublicDocsPage />} />
-        <Route path="/validasi-dokumen" element={<VerifyDocumentPage />} />
-        <Route path="/verify-doc" element={<Navigate to="/validasi-dokumen" replace />} />
-        <Route path="/superadmin/login" element={<SuperAdminLoginPage />} />
-        <Route path="/pilih-sekolah" element={<SelectSchoolPage />} />
-        <Route path="/pilih sekolah" element={<SelectSchoolPage />} />
-        <Route path="/pilihsekolah" element={<SelectSchoolPage />} />
-        <Route path="/browser" element={<CustomBrowserPage />} />
-        <Route path="/auth/google/callback" element={<GoogleAuthCallbackPage />} />
-        <Route path="/admin/auth/google/callback" element={<GoogleAuthCallbackPage />} />
-        <Route path="*" element={<LandingPage />} />
-      </Routes>
-    </Suspense>
+    <RouteErrorBoundary resetKey={location.pathname + location.search}>
+      <Suspense fallback={<LoadingScreen />}>
+        <Routes>
+          <Route path="/" element={<LandingPage />} />
+          <Route path="/daftar" element={<RegisterSchoolPage />} />
+          <Route path="/fitur" element={<FeaturesPage />} />
+          <Route path="/superadmin" element={<SuperAdminDashboard />} />
+          <Route path="/super_admin" element={<Navigate to="/superadmin" replace />} />
+          <Route path="/super_admin/*" element={<Navigate to="/superadmin" replace />} />
+          <Route path="/superadmin/offline-licenses" element={<SuperAdminOfflineLicensesPage />} />
+          <Route path="/superadmin/offline_licenses" element={<Navigate to="/superadmin/offline-licenses" replace />} />
+          <Route path="/superadmin/offline" element={<Navigate to="/superadmin/offline-licenses" replace />} />
+          <Route path="/superadmin/infra" element={<SuperAdminInfraPage />} />
+          <Route path="/superadmin/analytics" element={<SuperAdminAnalyticsPage />} />
+          <Route path="/superadmin/settings" element={<SuperAdminSettingsPage />} />
+          <Route path="/superadmin/invoice" element={<SuperAdminInvoicePage />} />
+          <Route path="/superadmin/multi-vps-docs" element={<SuperAdminMultiVpsDocsPage />} />
+          <Route path="/superadmin/docs" element={<Navigate to="/superadmin/multi-vps-docs" replace />} />
+          <Route path="/docs" element={<PublicDocsPage />} />
+          <Route path="/validasi-dokumen" element={<VerifyDocumentPage />} />
+          <Route path="/verify-doc" element={<Navigate to="/validasi-dokumen" replace />} />
+          <Route path="/superadmin/login" element={<SuperAdminLoginPage />} />
+          <Route path="/pilih-sekolah" element={<SelectSchoolPage />} />
+          <Route path="/pilih sekolah" element={<SelectSchoolPage />} />
+          <Route path="/pilihsekolah" element={<SelectSchoolPage />} />
+          <Route path="/browser" element={<CustomBrowserPage />} />
+          <Route path="/auth/google/callback" element={<GoogleAuthCallbackPage />} />
+          <Route path="/admin/auth/google/callback" element={<GoogleAuthCallbackPage />} />
+          <Route path="*" element={<LandingPage />} />
+        </Routes>
+      </Suspense>
+    </RouteErrorBoundary>
   );
 };
 
@@ -401,14 +413,16 @@ const AppRouter = () => {
   }, []);
 
   if (loading) {
-    return document.getElementById("preloader") ? null : <LoadingScreen />;
+    return isPreloaderVisible() ? null : <LoadingScreen />;
   }
 
   if (isBrowserAppMode || location.pathname === '/browser') {
     return (
-      <Suspense fallback={<LoadingScreen />}>
-        <CustomBrowserPage />
-      </Suspense>
+      <RouteErrorBoundary resetKey={location.pathname + location.search}>
+        <Suspense fallback={<LoadingScreen />}>
+          <CustomBrowserPage />
+        </Suspense>
+      </RouteErrorBoundary>
     );
   }
 
@@ -458,7 +472,9 @@ const App = () => {
             <TenantProvider>
               <AuthProvider>
                 <AppVersionGuard>
-                  <AppRouter />
+                  <RouteErrorBoundary>
+                    <AppRouter />
+                  </RouteErrorBoundary>
                   <CapacitorOverlay />
                 </AppVersionGuard>
               </AuthProvider>

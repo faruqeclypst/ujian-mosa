@@ -65,7 +65,59 @@ cronAdd("autoFinishAndScore", "* * * * *", () => {
             "menjodohkan": "menjodohkan",
             "ordering": "urutkan",
             "sequence": "urutkan",
-            "urutkan": "urutkan"
+            "urutkan": "urutkan",
+            "drag_drop": "urutkan",
+            "klasifikasi": "klasifikasi",
+            "matriks": "matriks",
+            "isian_rumpang": "isian_rumpang",
+            "cloze": "isian_rumpang",
+            "hotspot": "hotspot"
+        };
+
+        const normShort = function (raw, cs) {
+            if (raw === null || raw === undefined) return "";
+            const FM = { "½": "1/2", "⅓": "1/3", "⅔": "2/3", "¼": "1/4", "¾": "3/4", "⅕": "1/5", "⅖": "2/5", "⅗": "3/5", "⅘": "4/5", "⅙": "1/6", "⅚": "5/6", "⅛": "1/8", "⅜": "3/8", "⅝": "5/8", "⅞": "7/8" };
+            let s = String(raw).replace(/<[^>]*>/g, "").replace(/&nbsp;/gi, " ").replace(/&amp;/gi, "&").replace(/&lt;/gi, "<").replace(/&gt;/gi, ">").replace(/&quot;/gi, '"').replace(/&#39;|&apos;|&rsquo;|&lsquo;/gi, "'");
+            let out = "";
+            for (let i = 0; i < s.length; i++) out += (FM[s.charAt(i)] || s.charAt(i));
+            s = out.replace(/['’‘`ʼʻˈ′]/g, "").replace(/(\d)\s*\/\s*(\d)/g, "$1/$2").replace(/\s+/g, " ").trim().replace(/^[.,;:!?"“”„]+|[.,;:!?"“”„]+$/g, "").trim();
+            return cs ? s : s.toLowerCase();
+        };
+        const splitAlts = function (raw) {
+            if (Array.isArray(raw)) {
+                const out = [];
+                for (let i = 0; i < raw.length; i++) {
+                    const sub = splitAlts(String(raw[i] || ""));
+                    for (let j = 0; j < sub.length; j++) out.push(sub[j]);
+                }
+                return out;
+            }
+            const txt = String(raw || "").trim();
+            if (!txt) return [];
+            const parts = [];
+            let cur = "";
+            for (let i = 0; i < txt.length; i++) {
+                const ch = txt.charAt(i);
+                const pD = i > 0 && txt.charAt(i - 1) >= "0" && txt.charAt(i - 1) <= "9";
+                const nD = i + 1 < txt.length && txt.charAt(i + 1) >= "0" && txt.charAt(i + 1) <= "9";
+                if (ch === ";" || ch === "|" || (ch === "," && !(pD && nD))) {
+                    if (cur.trim()) parts.push(cur.trim());
+                    cur = "";
+                } else cur += ch;
+            }
+            if (cur.trim()) parts.push(cur.trim());
+            return parts;
+        };
+        const matchShort = function (givenRaw, expectedRaw, cs) {
+            const g = normShort(givenRaw, cs);
+            if (!g) return false;
+            const alts = splitAlts(expectedRaw);
+            if (typeof expectedRaw === "string" && expectedRaw.trim() && alts.indexOf(expectedRaw.trim()) === -1) alts.unshift(expectedRaw.trim());
+            for (let i = 0; i < alts.length; i++) {
+                const e = normShort(alts[i], cs);
+                if (e && g === e) return true;
+            }
+            return false;
         };
 
         const roomsCache = {};
@@ -121,14 +173,14 @@ cronAdd("autoFinishAndScore", "* * * * *", () => {
                     const rawField = q.getString("field") || q.getString("type") || "multiple_choice";
                     const t = typeMap[rawField] || "pilihan_ganda";
 
-                    if (t === "isian_singkat" || t === "uraian") {
+                    if (t === "uraian") {
                         essayTotal++;
                         return;
                     }
                     objectiveTotal++;
 
                     const studentAns = answers[q.id];
-                    if (!studentAns) return;
+                    if (studentAns === undefined || studentAns === null || studentAns === "") return;
 
                     let options = {};
                     try {
@@ -182,6 +234,82 @@ cronAdd("autoFinishAndScore", "* * * * *", () => {
                         if (correctKeys.length > 0) {
                             const itemScore = Math.max(0, correctChosen.length - wrongChosen.length) / correctKeys.length;
                             objectiveCorrect += itemScore;
+                        }
+                    } else if (t === "isian_singkat") {
+                        const expected = String(q.getString("answerKey") || q.getString("correctAnswer") || "");
+                        if (matchShort(studentAns, expected, false)) objectiveCorrect++;
+                    } else if (t === "menjodohkan") {
+                        const pairs = options.pairs || [];
+                        if (pairs.length > 0 && studentAns !== null && typeof studentAns === "object" && !Array.isArray(studentAns)) {
+                            let pairCorrect = 0;
+                            for (let pi = 0; pi < pairs.length; pi++) {
+                                const p = pairs[pi] || {};
+                                const pid = String(p.id != null ? p.id : "");
+                                if (pid && String(studentAns[pid] != null ? studentAns[pid] : "") === String(p.right != null ? p.right : "")) pairCorrect++;
+                            }
+                            objectiveCorrect += pairCorrect / pairs.length;
+                        }
+                    } else if (t === "urutkan") {
+                        const items = options.items || [];
+                        const co = items.map(function (it) { return String((it && it.id) != null ? it.id : ""); });
+                        const sarr = Array.isArray(studentAns) ? studentAns.map(function (v) { return String(v); }) : [];
+                        if (co.length > 0 && sarr.length === co.length && co.every(function (v, idx) { return sarr[idx] === v; })) objectiveCorrect++;
+                    } else if (t === "klasifikasi" || t === "matriks") {
+                        const kstmts = options.statements || [];
+                        if (kstmts.length > 0 && studentAns !== null && typeof studentAns === "object" && !Array.isArray(studentAns)) {
+                            let kCorr = 0;
+                            for (let ki = 0; ki < kstmts.length; ki++) {
+                                const kst = kstmts[ki] || {};
+                                const ksid = String(kst.id != null ? kst.id : "");
+                                if (ksid && String(studentAns[ksid] != null ? studentAns[ksid] : "") === String(kst.answer != null ? kst.answer : "")) kCorr++;
+                            }
+                            objectiveCorrect += kCorr / kstmts.length;
+                        }
+                    } else if (t === "isian_rumpang") {
+                        const blanks = options.blanks || [];
+                        if (blanks.length > 0 && studentAns !== null && typeof studentAns === "object" && !Array.isArray(studentAns)) {
+                            let bCorr = 0;
+                            for (let bi = 0; bi < blanks.length; bi++) {
+                                const bl = blanks[bi] || {};
+                                const bid = String(bl.id != null ? bl.id : "");
+                                if (!bid) continue;
+                                const givenRaw = studentAns[bid] != null ? studentAns[bid] : "";
+                                const cs = bl.caseSensitive === true;
+                                if (!normShort(givenRaw, cs)) continue;
+                                const acc = Array.isArray(bl.answers) ? bl.answers : (bl.answers != null ? [bl.answers] : []);
+                                if (matchShort(givenRaw, acc, cs)) bCorr++;
+                            }
+                            objectiveCorrect += bCorr / blanks.length;
+                        }
+                    } else if (t === "hotspot") {
+                        const areas = options.areas || [];
+                        if (areas.length > 0) {
+                            const inArea = function (px, py, ar) {
+                                const ax = Number(ar.x), ay = Number(ar.y), aw = Number(ar.w), ah = Number(ar.h);
+                                if (isNaN(ax) || isNaN(ay) || isNaN(aw) || isNaN(ah)) return false;
+                                return px >= ax && px <= ax + aw && py >= ay && py <= ay + ah;
+                            };
+                            const hmode = String(options.mode || "any").toLowerCase();
+                            if (hmode === "all") {
+                                const pts = Array.isArray(studentAns) ? studentAns : [];
+                                let hit = 0;
+                                for (let hi = 0; hi < areas.length; hi++) {
+                                    const ar = areas[hi] || {};
+                                    for (let pti = 0; pti < pts.length; pti++) {
+                                        const pt = pts[pti] || {};
+                                        const px = Number(pt.x), py = Number(pt.y);
+                                        if (!isNaN(px) && !isNaN(py) && inArea(px, py, ar)) { hit++; break; }
+                                    }
+                                }
+                                objectiveCorrect += hit / areas.length;
+                            } else if (studentAns !== null && typeof studentAns === "object" && !Array.isArray(studentAns)) {
+                                const hx = Number(studentAns.x), hy = Number(studentAns.y);
+                                if (!isNaN(hx) && !isNaN(hy)) {
+                                    for (let hj = 0; hj < areas.length; hj++) {
+                                        if (inArea(hx, hy, areas[hj] || {})) { objectiveCorrect++; break; }
+                                    }
+                                }
+                            }
                         }
                     }
                 });

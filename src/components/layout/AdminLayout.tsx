@@ -1,16 +1,14 @@
 import { TooltipProvider } from "../ui/tooltip";
 import { ReactNode, Suspense } from "react";
 import { Outlet, Link, useLocation } from "react-router-dom";
-import { motion } from "framer-motion";
-import { fadeUp } from "../../lib/motion";
 import { AlertTriangle } from "lucide-react";
 
 import Sidebar from "./Sidebar";
 import TopNavigation from "./TopNavigation";
-import { useSidebar } from "../../context/SidebarContext";
 import { useTenant } from "../../context/TenantContext";
 import AdminAICopilot from "../copilot/AdminAICopilot";
 import { CbtConnectModal } from "../dialogs/CbtConnectModal";
+import { PageLoadingFallback, RouteErrorBoundary } from "./RouteErrorBoundary";
 
 export interface AdminLayoutProps {
   children?: ReactNode;
@@ -21,7 +19,6 @@ export interface AdminLayoutProps {
  * Replaces the legacy "InventoryLayout" with modern, clean developer-console design
  */
 const AdminLayout = ({ children }: AdminLayoutProps) => {
-  const { isCollapsed } = useSidebar();
   const location = useLocation();
   const { subscriptionStatus } = useTenant();
   const isSuspended = !!subscriptionStatus?.isSuspended;
@@ -48,11 +45,13 @@ const AdminLayout = ({ children }: AdminLayoutProps) => {
           className="flex-1 overflow-y-auto overflow-x-hidden relative bg-[#fbfbfb] dark:bg-[#0c0d0e]"
           style={{ zIndex: 1 }}
         >
-          <motion.div key={location.pathname} variants={fadeUp} initial="hidden" animate="visible" className="w-full mx-auto">
-            <Suspense fallback={null}>
-              {children ?? <Outlet />}
-            </Suspense>
-          </motion.div>
+          <div className="w-full mx-auto">
+            <RouteErrorBoundary resetKey={location.pathname + location.search}>
+              <Suspense fallback={<PageLoadingFallback />}>
+                {children ?? <Outlet />}
+              </Suspense>
+            </RouteErrorBoundary>
+          </div>
         </main>
       </div>
 

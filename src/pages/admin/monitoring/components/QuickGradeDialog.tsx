@@ -2,7 +2,8 @@ import React, { useState } from "react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "../../../../components/ui/dialog";
 import { NeonButton } from "../../../../components/ui/NeonButton";
 import { Zap, RefreshCw } from "lucide-react";
-import { getTargetQuestions, checkAns } from "../utils/helpers";
+import { getTargetQuestions } from "../utils/helpers";
+import { buildAttemptScoreUpdatePayload, extractOverrides } from "../../../../lib/gradingCore";
 
 export interface QuickGradeDialogProps {
   open: boolean;
@@ -180,14 +181,8 @@ const handleQuickGrade = async () => {
 
     if (!att) { errors.push(`${matchedStudent.name}: belum ada attempt.`); done++; setQuickGradeProgress({ total: parsedRows.length, done, errors: [...errors] }); continue; }
 
-    let currentOverrides: Record<string, boolean> = {};
-    try {
-      const fromField = typeof att.overrides === 'string' ? JSON.parse(att.overrides) : (att.overrides || {});
-      const fromAnswers = (att.answers as any)?.__overrides__ || {};
-      currentOverrides = { ...fromField, ...fromAnswers };
-    } catch { currentOverrides = {}; }
-
-    const newOverrides = { ...currentOverrides };
+    const currentOverrides = extractOverrides(att);
+    const newOverrides: Record<string, any> = { ...currentOverrides };
     row.grades.forEach((cellVal, qArrIdx) => {
       if (qArrIdx >= essayQs.length) return;
       const cv = cellVal.trim().toLowerCase();
@@ -196,35 +191,23 @@ const handleQuickGrade = async () => {
         newOverrides[q.id] = true;
       } else if (["salah", "s", "false", "0", "tidak", "✗"].includes(cv)) {
         newOverrides[q.id] = false;
+      } else if (/^\d+(\.\d+)?%?$/.test(cv)) {
+        const num = parseFloat(cv.replace("%", ""));
+        if (!Number.isNaN(num)) {
+          const frac = num > 1 ? Math.min(100, num) / 100 : Math.max(0, num);
+          newOverrides[q.id] = Math.round(frac * 100) / 100;
+        }
       }
       // if empty / unrecognized, leave existing override
     });
 
-    // Recalculate score
     const sisAnswers = att.answers || {};
     const targetQuestions = getTargetQuestions(monitorQuestions, sisAnswers, monitorRoom?.max_questions);
-    let objectiveCorrect = 0, objectiveTotal = 0, essayCorrect = 0, essayTotal = 0;
-    targetQuestions.forEach((q: any) => {
-      const type = q.type || "pilihan_ganda";
-      const isEssay = type === "uraian";
-      const ic = checkAns(q, sisAnswers[q.id], newOverrides);
-      if (isEssay) { essayTotal++; if (ic) essayCorrect++; } else { objectiveTotal++; if (ic) objectiveCorrect++; }
-    });
-
-    const objScore = objectiveTotal > 0 ? (objectiveCorrect / objectiveTotal) * 100 : 0;
-    const essScore = essayTotal > 0 ? (essayCorrect / essayTotal) * 100 : 0;
-    const finalScore = essayTotal === 0 ? Math.round(objScore) : Math.round(objScore * 0.6 + essScore * 0.4);
-    const essGradedVal = Object.keys(newOverrides).filter(k => { const q = monitorQuestions.find((x: any) => x.id === k); return q && (q.type === "uraian"); }).length;
-
-    const updatedAnswers = {
-      ...(att.answers || {}),
-      __overrides__: newOverrides,
-      __meta: { ...((att.answers || {}).__meta || {}), objectiveScore: Math.round(objScore), objectiveCorrect: Math.floor(objectiveCorrect), objectiveTotal, essayTotal, essayCorrect, essayScore: Math.round(essScore), essayGraded: essGradedVal }
-    };
+    const { payload } = buildAttemptScoreUpdatePayload(att, targetQuestions, newOverrides);
 
     try {
-      await pb.collection('attempts').update(att.id, { overrides: newOverrides, answers: updatedAnswers, correct: Math.floor(objectiveCorrect + essayCorrect), objectiveCorrect: Math.floor(objectiveCorrect), objectiveTotal, objectiveScore: Math.round(objScore), essayCorrect, essayTotal, essayScore: Math.round(essScore), essayGraded: essGradedVal, score: finalScore });
-      setAttempts(prev => prev.map(a => a.id === att.id ? { ...a, overrides: newOverrides, answers: updatedAnswers, score: finalScore } : a));
+      await pb.collection('attempts').update(att.id, payload);
+      setAttempts(prev => prev.map(a => a.id === att.id ? { ...a, ...payload } : a));
     } catch (e) { errors.push(`${matchedStudent.name}: gagal disimpan.`); }
 
     done++;

@@ -74,7 +74,6 @@ import {
   getDiscriminationCategory,
   getPointBiserialCategory,
   calculateCorrectedPointBiserial,
-  isFuzzyMatch,
   type QuestionAnalysis,
   type DistractorAnalysis,
   type StatementAnalysis,
@@ -83,6 +82,12 @@ import {
   type DiscriminationCategory,
   type PointBiserialCategory
 } from "../../lib/itemAnalysisEvaluator";
+import {
+  evaluateClozeBlanks,
+  extractOverrides,
+  isShortAnswerMatch,
+  parseOverrideScore,
+} from "../../lib/gradingCore";
 import {
   Tooltip,
   TooltipTrigger,
@@ -597,10 +602,10 @@ export const ItemAnalysisPage: React.FC = () => {
         // Ekstraksi terstandar untuk pernyataan benar / salah / klasifikasi / matriks
         const statementsArr = (["benar_salah", "klasifikasi", "matriks"].includes(mappedType) || hasStatements)
           ? (Array.isArray(rawStatements) ? rawStatements : (Array.isArray(rawOptions) ? rawOptions : [])).map((st: any, sIdx: number) => ({
-              id: String(st.id || sIdx + 1),
-              text: st.text || st.statement || st.title || "",
-              answer: String(st.answer || st.correctAnswer || st.kunci || "benar").toLowerCase().trim()
-            }))
+            id: String(st.id || sIdx + 1),
+            text: st.text || st.statement || st.title || "",
+            answer: String(st.answer || st.correctAnswer || st.kunci || "benar").toLowerCase().trim()
+          }))
           : undefined;
 
         return {
@@ -649,7 +654,7 @@ export const ItemAnalysisPage: React.FC = () => {
 
       validAttempts.forEach((att: any) => {
         const answers = att.answers || {};
-        const overrides = att.overrides || (answers as any)?.__overrides__ || {};
+        const overrides = extractOverrides(att);
         let correctCount = 0;
         const qResults: Record<string, {
           isCorrect: boolean;
@@ -682,10 +687,10 @@ export const ItemAnalysisPage: React.FC = () => {
                   const expected = (st.answer || "benar").toLowerCase().trim();
                   const userRaw = (typeof parsedAns === "object" && parsedAns !== null && !Array.isArray(parsedAns))
                     ? (parsedAns[st.id] !== undefined
-                        ? parsedAns[st.id]
-                        : (parsedAns[String(sIdx + 1)] !== undefined
-                            ? parsedAns[String(sIdx + 1)]
-                            : (parsedAns[String(sIdx)] !== undefined ? parsedAns[String(sIdx)] : "")))
+                      ? parsedAns[st.id]
+                      : (parsedAns[String(sIdx + 1)] !== undefined
+                        ? parsedAns[String(sIdx + 1)]
+                        : (parsedAns[String(sIdx)] !== undefined ? parsedAns[String(sIdx)] : "")))
                     : (typeof parsedAns === "string" ? parsedAns : "");
                   const given = String(userRaw || "").toLowerCase().trim();
                   stMap[st.id] = given;
@@ -753,7 +758,7 @@ export const ItemAnalysisPage: React.FC = () => {
               selectedKey = upperKeys.sort().join(", ");
               selectedKeysArray = upperKeys;
             } else if (q.type === "isian_singkat") {
-              isCorrect = isFuzzyMatch(rawAns, q.answerKey || "");
+              isCorrect = isShortAnswerMatch(rawAns, q.answerKey || "");
               selectedKey = String(rawAns);
             } else if (q.type === "uraian") {
               isCorrect = false;
@@ -782,24 +787,11 @@ export const ItemAnalysisPage: React.FC = () => {
                 selectedKey = isCorrect ? "BENAR" : "SALAH";
               }
             } else if (q.type === "isian_rumpang") {
-              const rblanks = q.blanks || q.options?.blanks || [];
-              if (rblanks.length > 0 && typeof rawAns === "object" && rawAns !== null && !Array.isArray(rawAns)) {
-                let bCorr = 0;
+              const ev = evaluateClozeBlanks(q, rawAns, overrides);
+              if (ev.items.length > 0 && typeof rawAns === "object" && rawAns !== null && !Array.isArray(rawAns)) {
                 const bMap: Record<string, string> = {};
-                rblanks.forEach((bl: any) => {
-                  const bid = String(bl.id ?? "");
-                  const given = String(rawAns[bid] ?? "").trim();
-                  bMap[bid] = given;
-                  const cs = bl.caseSensitive === true;
-                  const givenCmp = cs ? given : given.toLowerCase();
-                  if (!givenCmp) return;
-                  const acc = Array.isArray(bl.answers) ? bl.answers : (bl.answers != null ? [bl.answers] : []);
-                  for (const a of acc) {
-                    const expCmp = cs ? String(a ?? "").trim() : String(a ?? "").trim().toLowerCase();
-                    if (expCmp && givenCmp === expCmp) { bCorr++; break; }
-                  }
-                });
-                isCorrect = bCorr === rblanks.length;
+                ev.items.forEach((it) => { bMap[it.id] = it.userVal === "-" ? "" : it.userVal; });
+                isCorrect = ev.matchCount === ev.items.length;
                 statementAnswers = bMap;
                 selectedKey = isCorrect ? "BENAR" : "SALAH";
               }
@@ -829,7 +821,8 @@ export const ItemAnalysisPage: React.FC = () => {
 
           // 2. Override HANYA mengganti status skor penilaian (isCorrect), TIDAK menghilangkan data pilihan jawaban siswa
           if (hasOverride) {
-            isCorrect = Boolean(overrides[q.id]);
+            const ovScore = parseOverrideScore(overrides[q.id]);
+            isCorrect = (ovScore ?? 0) >= 0.5;
             if (!selectedKey || selectedKey === "-") {
               selectedKey = isCorrect ? "BENAR" : "SALAH";
             }
@@ -910,8 +903,8 @@ export const ItemAnalysisPage: React.FC = () => {
               const rawList = res.selectedKeysArray && res.selectedKeysArray.length > 0
                 ? res.selectedKeysArray
                 : (res.selectedKey && res.selectedKey !== "-" && res.selectedKey !== "BENAR" && res.selectedKey !== "SALAH"
-                    ? res.selectedKey.split(/[, ;]+/)
-                    : []);
+                  ? res.selectedKey.split(/[, ;]+/)
+                  : []);
               const keys = rawList.map((s: string) => s.trim().toUpperCase()).filter(Boolean);
               keys.forEach((k: string) => {
                 if (k && choiceCounts[k]) {
@@ -953,8 +946,8 @@ export const ItemAnalysisPage: React.FC = () => {
             const rawList = res?.selectedKeysArray && res.selectedKeysArray.length > 0
               ? res.selectedKeysArray
               : (res?.selectedKey && res.selectedKey !== "-" && res.selectedKey !== "BENAR" && res.selectedKey !== "SALAH"
-                  ? res.selectedKey.split(/[, ;]+/)
-                  : []);
+                ? res.selectedKey.split(/[, ;]+/)
+                : []);
             const keys = rawList.map((s: string) => s.trim().toUpperCase()).filter(Boolean);
             keys.forEach((k: string) => {
               if (k && choiceCounts[k]) {
@@ -994,8 +987,8 @@ export const ItemAnalysisPage: React.FC = () => {
             const rawList = res?.selectedKeysArray && res.selectedKeysArray.length > 0
               ? res.selectedKeysArray
               : (res?.selectedKey && res.selectedKey !== "-" && res.selectedKey !== "BENAR" && res.selectedKey !== "SALAH"
-                  ? res.selectedKey.split(/[, ;]+/)
-                  : []);
+                ? res.selectedKey.split(/[, ;]+/)
+                : []);
             const keys = rawList.map((s: string) => s.trim().toUpperCase()).filter(Boolean);
             keys.forEach((k: string) => {
               if (k && choiceCounts[k]) {
@@ -1170,8 +1163,8 @@ export const ItemAnalysisPage: React.FC = () => {
         const hasValidKey = ["benar_salah", "klasifikasi", "matriks", "isian_rumpang"].includes(q.type)
           ? (subItemsForAnalysis.length > 0 && subItemsForAnalysis.some((s: any) => q.type === "isian_rumpang" ? Boolean(s.answers) : Boolean(s.answer))) || Boolean(q.answerKey)
           : q.type === "pilihan_ganda_kompleks"
-          ? (q.choices && Object.values(q.choices).some((c: any) => Boolean(c.isCorrect))) || Boolean(q.answerKey)
-          : Boolean(q.answerKey);
+            ? (q.choices && Object.values(q.choices).some((c: any) => Boolean(c.isCorrect))) || Boolean(q.answerKey)
+            : Boolean(q.answerKey);
 
         // Layer 2 & 3: Evaluasi Rinci dengan Evaluator Psikometri CTT
         const verdictDetail = evaluateQuestionVerdict({
@@ -1522,8 +1515,8 @@ export const ItemAnalysisPage: React.FC = () => {
       const keyDisplay = q.type === "benar_salah" && q.statements
         ? q.statements.map((s, idx) => `${idx + 1}:${(s.answer || "benar").toUpperCase().charAt(0)}`).join(" ")
         : (q.type === "pilihan_ganda_kompleks" && q.choices
-            ? Object.keys(q.choices).filter(k => q.choices![k]?.isCorrect).map(k => k.toUpperCase()).sort().join(", ") || q.answerKey || "-"
-            : q.answerKey || "-");
+          ? Object.keys(q.choices).filter(k => q.choices![k]?.isCorrect).map(k => k.toUpperCase()).sort().join(", ") || q.answerKey || "-"
+          : q.answerKey || "-");
 
       mainRows.push([
         { v: q.index, s: STYLES.cellCenter },
@@ -1827,1158 +1820,1158 @@ export const ItemAnalysisPage: React.FC = () => {
 
       <div className="w-full min-h-screen bg-white dark:bg-[#0c0d0e] text-neutral-900 dark:text-neutral-100 font-sans pb-16 print:pb-0">
         <div className="max-w-[1520px] mx-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-6 space-y-6 print:p-0 print:max-w-none print:space-y-4">
-        {/* 1. TOP HEADER BAR */}
-        <NeonPageHeader
-          bordered
-          onBack={() => {
-            setSelectedRoomId("");
-            setSearchParams({});
-          }}
-          backTitle="Pilih Ruang Lain"
-          title="Analisis Butir Soal & Daya Pembeda"
-          badge={
-            <NeonBadge variant="sky">
-              Psikometri CTT
-            </NeonBadge>
-          }
-          breadcrumbs={
-            <>
-              <button
-                type="button"
-                onClick={() => {
-                  setSelectedRoomId("");
-                  setSearchParams({});
-                }}
-                className="hover:text-emerald-600 dark:hover:text-emerald-400 transition-colors shrink-0 cursor-pointer font-medium"
-              >
-                Pilih Ruang
-              </button>
-              <span>/</span>
-              <span className="font-medium text-neutral-700 dark:text-neutral-300 shrink-0">
-                {examMeta.subjectName || "Mata Pelajaran"}
-              </span>
-              <span>•</span>
-              <span className="truncate max-w-[280px] sm:max-w-[400px]">
-                {examMeta.title || "Paket Ujian"}
-              </span>
-            </>
-          }
-          actions={
-            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar max-w-full pb-1 sm:pb-0">
-              <button
-                type="button"
-                onClick={() => {
-                  setSelectedRoomId("");
-                  setSearchParams({});
-                }}
-                className="inline-flex items-center gap-1.5 h-8 px-3 text-xs font-medium bg-white dark:bg-neutral-850 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-neutral-700 dark:text-neutral-200 border border-neutral-200 dark:border-neutral-800 rounded-md shadow-2xs transition-colors cursor-pointer"
-                title="Pilih sesi ruang ujian lain"
-              >
-                <GitBranch className="h-3.5 w-3.5 text-neutral-400" />
-                <span>Ganti Ruang</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setShowGuideModal(true)}
-                className="inline-flex items-center gap-1.5 h-8 px-3 text-xs font-medium bg-white dark:bg-neutral-850 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-neutral-700 dark:text-neutral-200 border border-neutral-200 dark:border-neutral-800 rounded-md shadow-2xs transition-colors cursor-pointer"
-                title="Lihat kriteria dan rumus psikometri Ebel & Arikunto"
-              >
-                <HelpCircle className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400" />
-                <span>Panduan Rumus</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={handleExportExcel}
-                disabled={loading || analyzedQuestions.length === 0}
-                className="inline-flex items-center gap-1.5 h-8 px-3 text-xs font-medium bg-white dark:bg-neutral-850 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-neutral-700 dark:text-neutral-200 border border-neutral-200 dark:border-neutral-800 rounded-md shadow-2xs transition-colors cursor-pointer disabled:opacity-50 disabled:pointer-events-none"
-                title="Unduh Rekap Lengkap ke format Excel (3 Sheet + Opsi A-E)"
-              >
-                <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
-                <span>Export Excel</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={handlePrint}
-                disabled={loading || analyzedQuestions.length === 0}
-                className="inline-flex items-center gap-1.5 h-8 px-3 text-xs font-medium bg-white dark:bg-neutral-850 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-neutral-700 dark:text-neutral-200 border border-neutral-200 dark:border-neutral-800 rounded-md shadow-2xs transition-colors cursor-pointer disabled:opacity-50 disabled:pointer-events-none"
-                title="Cetak format resmi A4"
-              >
-                <Printer className="h-3.5 w-3.5 text-neutral-400" />
-                <span>Cetak</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={loadAnalysisData}
-                disabled={loading}
-                className="inline-flex items-center gap-1.5 h-8 px-2.5 text-xs font-mono rounded-md border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-850 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-neutral-700 dark:text-neutral-300 shadow-2xs transition-colors cursor-pointer disabled:opacity-50 disabled:pointer-events-none"
-                title="Kalkulasi ulang data psikometri"
-              >
-                <RefreshCw className={cn("h-3 w-3 text-neutral-400", loading && "animate-spin text-emerald-500")} />
-                <span className="font-sans font-medium text-neutral-500">Refresh</span>
-              </button>
-            </div>
-          }
-        />
-
-        {/* 2. RUANG UJIAN SELECTOR & EXAM METADATA (Screen Only) */}
-        <NeonCard className="print:hidden">
-          <div className="p-4 sm:p-5 space-y-3.5">
-            {/* Top: Ruang Ujian Selector with Clean Label */}
-            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
-              <div className="flex items-center gap-2.5">
-                <div className="w-8 h-8 rounded-lg bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 flex items-center justify-center shrink-0">
-                  <Layers className="h-4 w-4" />
-                </div>
-                <div>
-                  <span className="text-xs sm:text-sm font-semibold text-neutral-800 dark:text-neutral-100 block">
-                    Pilih Ruang Ujian yang Dianalisis
-                  </span>
-                  <span className="text-[11px] text-neutral-500 dark:text-neutral-400">
-                    Sesi ujian aktif untuk memuat data analisis psikometri
-                  </span>
-                </div>
-              </div>
-
-              <div className="w-full md:w-[420px] lg:w-[480px]">
-                <select
-                  value={selectedRoomId}
-                  onChange={(e) => handleRoomChange(e.target.value)}
-                  disabled={loadingRooms}
-                  className="w-full bg-neutral-50 dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-lg px-3 py-2 text-xs sm:text-sm font-medium text-neutral-900 dark:text-neutral-100 focus:ring-1 focus:ring-emerald-500 focus:outline-none transition-all cursor-pointer shadow-2xs"
-                >
-                  {roomList.length === 0 ? (
-                    <option value="">Belum ada ruang ujian</option>
-                  ) : (
-                    roomList.map((room) => {
-                      const resolved = resolveAcademicPeriod(room, managedExamGroups);
-                      const periodLabel = (resolved.academicYear || resolved.semester)
-                        ? ` [${formatAcademicPeriodLabel(resolved.academicYear, resolved.semester)}]`
-                        : "";
-                      return (
-                        <option key={room.id} value={room.id}>
-                          {room.name} • {room.examTitle} ({room.subjectName}){periodLabel}
-                        </option>
-                      );
-                    })
-                  )}
-                </select>
-              </div>
-            </div>
-
-            {/* Bottom: Clean Integrated Metadata Badges */}
-            <div className="pt-3 border-t border-neutral-100 dark:border-neutral-800/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
-              <div className="flex flex-col sm:flex-row sm:items-center gap-3 sm:gap-6 min-w-0">
-                {/* Meta 1: Ujian / Paket */}
-                <div className="flex items-center gap-2 min-w-0">
-                  <FileText className="h-4 w-4 text-neutral-400 shrink-0" />
-                  <div className="min-w-0">
-                    <span className="text-[10px] font-bold text-neutral-400 uppercase tracking-wider block">
-                      Ujian / Paket
-                    </span>
-                    <span className="text-xs font-semibold text-neutral-800 dark:text-neutral-200 block truncate max-w-[240px] sm:max-w-xs md:max-w-sm" title={examMeta.title}>
-                      {examMeta.title || "-"}
-                    </span>
-                  </div>
-                </div>
-
-                <div className="hidden sm:block h-6 w-px bg-neutral-200 dark:bg-neutral-800 shrink-0" />
-
-                {/* Meta 2: Mata Pelajaran & Guru */}
-                <div className="flex items-center gap-2 min-w-0">
-                  <BookOpen className="h-4 w-4 text-neutral-400 shrink-0" />
-                  <div className="min-w-0">
-                    <span className="text-[10px] font-bold text-neutral-400 uppercase tracking-wider block">
-                      Mata Pelajaran & Guru
-                    </span>
-                    <span className="text-xs font-semibold text-neutral-800 dark:text-neutral-200 truncate block max-w-[200px] sm:max-w-xs">
-                      {examMeta.subjectName || "-"}
-                      <span className="text-[11px] text-neutral-500 dark:text-neutral-400 ml-1.5 font-normal">
-                        ({examMeta.teacherName || "-"})
-                      </span>
-                    </span>
-                  </div>
-                </div>
-              </div>
-
-              {/* Meta 3: Sampel Peserta */}
-              <div className="flex items-center gap-2 bg-neutral-50 dark:bg-neutral-900/60 px-3 py-1.5 rounded-lg border border-neutral-200/80 dark:border-neutral-800 text-neutral-700 dark:text-neutral-300 w-full sm:w-auto shrink-0 justify-between sm:justify-start">
-                <Users className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                <div>
-                  <span className="text-[10px] font-bold text-neutral-400 uppercase tracking-wider block">
-                    Sampel Peserta (Kelley 27%)
-                  </span>
-                  <span className="text-xs font-bold text-neutral-900 dark:text-neutral-100">
-                    {examMeta.totalParticipants} Siswa
-                    <span className="text-[11px] text-neutral-500 dark:text-neutral-400 ml-1.5 font-normal">
-                      (Atas/Bawah: {examMeta.upperCount} Siswa)
-                    </span>
-                  </span>
-                </div>
-              </div>
-            </div>
-          </div>
-        </NeonCard>
-
-        {/* 3. EXECUTIVE SUMMARY / PSYCHOMETRIC OVERVIEW (Screen Only) */}
-        <NeonStatGrid cols={4} className="print:hidden">
-          {/* P: Kesukaran */}
-          <NeonStatCard
-            label="Kesukaran (P)"
-            actionSlot={<MetricInfoTooltip type="difficulty" side="bottom" />}
-            value={
-              <div className="flex items-baseline gap-2">
-                <span className="text-2xl font-mono font-bold text-neutral-900 dark:text-neutral-100">
-                  {stats.avgP.toFixed(2)}
-                </span>
-                <NeonBadge
-                  variant={
-                    stats.avgP >= 0.30 && stats.avgP <= 0.70
-                      ? "emerald"
-                      : stats.avgP > 0.70
-                      ? "sky"
-                      : "amber"
-                  }
-                >
-                  {getDifficultyCategory(stats.avgP)}
-                </NeonBadge>
-              </div>
+          {/* 1. TOP HEADER BAR */}
+          <NeonPageHeader
+            bordered
+            onBack={() => {
+              setSelectedRoomId("");
+              setSearchParams({});
+            }}
+            backTitle="Pilih Ruang Lain"
+            title="Analisis Butir Soal & Daya Pembeda"
+            badge={
+              <NeonBadge variant="sky">
+                Psikometri CTT
+              </NeonBadge>
             }
-            subText={
-              <span className="text-[11px] text-neutral-500 dark:text-neutral-400">
-                {stats.pDist.mudah} Mudah · {stats.pDist.sedang} Sedang · {stats.pDist.sukar} Sukar
-              </span>
-            }
-          />
-
-          {/* D: Daya Pembeda */}
-          <NeonStatCard
-            label="Daya Pembeda (D)"
-            actionSlot={<MetricInfoTooltip type="discrimination" side="bottom" />}
-            value={
-              <div className="flex items-baseline gap-2">
-                <span
-                  className={cn(
-                    "text-2xl font-mono font-bold",
-                    stats.avgD >= 0.40
-                      ? "text-emerald-600 dark:text-emerald-400"
-                      : stats.avgD >= 0.30
-                      ? "text-sky-600 dark:text-sky-400"
-                      : stats.avgD >= 0.20
-                      ? "text-amber-600 dark:text-amber-400"
-                      : "text-rose-600 dark:text-rose-400"
-                  )}
-                >
-                  {stats.avgD >= 0 ? `+${stats.avgD.toFixed(2)}` : stats.avgD.toFixed(2)}
-                </span>
-                <NeonBadge
-                  variant={
-                    stats.avgD >= 0.40
-                      ? "emerald"
-                      : stats.avgD >= 0.30
-                      ? "sky"
-                      : stats.avgD >= 0.20
-                      ? "amber"
-                      : "rose"
-                  }
-                >
-                  {getDiscriminationCategory(stats.avgD)}
-                </NeonBadge>
-              </div>
-            }
-            subText={
-              <span className="text-[11px] text-neutral-500 dark:text-neutral-400">
-                Kelley 27% ({examMeta.upperCount} Atas / {examMeta.lowerCount} Bawah)
-              </span>
-            }
-          />
-
-          {/* r_pb: Point-Biserial */}
-          <NeonStatCard
-            label="Point-Biserial (r_pb)"
-            actionSlot={<MetricInfoTooltip type="point_biserial" side="bottom" />}
-            value={
-              <div className="flex items-baseline gap-2">
-                <span className="text-2xl font-mono font-bold text-neutral-900 dark:text-neutral-100">
-                  {stats.avgRpb >= 0 ? `+${stats.avgRpb.toFixed(2)}` : stats.avgRpb.toFixed(2)}
-                </span>
-                <NeonBadge
-                  variant={
-                    stats.avgRpb >= 0.30
-                      ? "emerald"
-                      : stats.avgRpb >= 0.20
-                      ? "sky"
-                      : stats.avgRpb >= 0
-                      ? "amber"
-                      : "rose"
-                  }
-                >
-                  {getPointBiserialCategory(stats.avgRpb)}
-                </NeonBadge>
-              </div>
-            }
-            subText={
-              <span className="text-[11px] text-neutral-500 dark:text-neutral-400">
-                Item-Total Pearson Correlation
-              </span>
-            }
-          />
-
-          {/* Efektivitas Pengecoh */}
-          <NeonStatCard
-            label="Efektivitas Pengecoh"
-            actionSlot={<MetricInfoTooltip type="distractor" side="bottom" />}
-            value={
-              <div className="flex items-baseline gap-2">
-                <span className="text-2xl font-mono font-bold text-neutral-900 dark:text-neutral-100">
-                  {stats.avgDE}%
-                </span>
-                <NeonBadge variant="neutral">Rata-rata</NeonBadge>
-              </div>
-            }
-            subText={
-              <span className="text-[11px] text-neutral-500 dark:text-neutral-400">
-                Syarat: Fo ≥ 5% & nBB &gt; nBA
-              </span>
-            }
-          />
-        </NeonStatGrid>
-
-        {/* 4. STATUS CTT SIGNATURE TABS */}
-        <div className="pt-1 print:hidden">
-          <NeonTabs
-            activeTab={verdictFilter}
-            onChange={(id) => setVerdictFilter(id as any)}
-            tabs={[
-              { id: "all", label: "Semua", count: analyzedQuestions.length },
-              { id: "Diterima", label: "Diterima", count: stats.acceptedCount, indicator: stats.acceptedCount > 0 },
-              { id: "Revisi Kecil", label: "Revisi Kecil", count: stats.minorRevisionCount },
-              { id: "Revisi", label: "Revisi", count: stats.revisionCount },
-              { id: "Revisi Total", label: "Revisi Total", count: stats.totalRevisionCount },
-              { id: "Ditolak", label: "Ditolak", count: stats.rejectedCount },
-            ]}
-            rightSlot={
-              stats.keyAlertCount > 0 ? (
-                <NeonBadge variant="rose" pulse>
-                  <AlertTriangle className="h-3 w-3 mr-1" />
-                  {stats.keyAlertCount} Perlu Cek Kunci
-                </NeonBadge>
-              ) : null
-            }
-          />
-        </div>
-
-        {/* 5. FILTER & SEARCH TOOLBAR (Screen Only) */}
-        <NeonCard className="print:hidden">
-          <div className="p-3.5 sm:p-4 space-y-3">
-            {/* Row 1: Search Bar & Global Actions */}
-            <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5">
-              {/* Search Input */}
-              <div className="relative flex-1 min-w-0">
-                <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-neutral-400" />
-                <Input
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Cari nomor butir, teks stimulus, atau kata kunci pertanyaan..."
-                  className="pl-9 pr-8 h-9 w-full rounded-md bg-neutral-50/50 dark:bg-neutral-900/40 border-neutral-200 dark:border-neutral-800 text-xs placeholder:text-neutral-400 focus-visible:ring-emerald-500/20"
-                />
-                {searchQuery && (
-                  <button
-                    type="button"
-                    onClick={() => setSearchQuery("")}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-neutral-400 hover:text-neutral-600 dark:hover:text-neutral-200 text-xs font-bold p-1 cursor-pointer"
-                    title="Hapus pencarian"
-                  >
-                    ✕
-                  </button>
-                )}
-              </div>
-
-              {/* Action Buttons: Reset & Expand/Collapse */}
-              <div className="flex items-center justify-between sm:justify-end gap-2 shrink-0">
-                {activeFiltersCount > 0 && (
-                  <button
-                    type="button"
-                    onClick={handleResetAllFilters}
-                    className="inline-flex items-center gap-1.5 h-8 px-2.5 text-xs font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 border border-rose-200 dark:border-rose-900/50 rounded-md transition-colors cursor-pointer"
-                    title="Reset semua filter"
-                  >
-                    <RotateCcw className="h-3 w-3" />
-                    <span>Reset ({activeFiltersCount})</span>
-                  </button>
-                )}
-
-                <div className="inline-flex items-center rounded-md border border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-neutral-900/40 p-0.5">
-                  <button
-                    type="button"
-                    onClick={() => toggleExpandAll(true)}
-                    className="inline-flex items-center gap-1 h-7 px-2.5 rounded text-xs font-medium text-neutral-600 dark:text-neutral-300 hover:bg-white dark:hover:bg-neutral-800 transition-colors cursor-pointer"
-                    title="Buka semua butir soal"
-                  >
-                    <ChevronDown className="h-3 w-3" />
-                    <span>Buka</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => toggleExpandAll(false)}
-                    className="inline-flex items-center gap-1 h-7 px-2.5 rounded text-xs font-medium text-neutral-600 dark:text-neutral-300 hover:bg-white dark:hover:bg-neutral-800 transition-colors cursor-pointer"
-                    title="Tutup semua butir soal"
-                  >
-                    <ChevronUp className="h-3 w-3" />
-                    <span>Tutup</span>
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            {/* Row 2: 5 Structured Filter Dropdowns */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-2 pt-2.5 border-t border-neutral-100 dark:border-neutral-800">
-              {/* 1. Keputusan CTT */}
-              <div className="space-y-1">
-                <label className="text-[10px] font-bold uppercase tracking-wider text-neutral-400 block px-0.5">
-                  Keputusan CTT
-                </label>
-                <select
-                  value={verdictFilter}
-                  onChange={(e) => setVerdictFilter(e.target.value)}
-                  className="h-8.5 w-full px-2.5 rounded-md border text-xs font-medium transition-all focus:outline-none focus:border-neutral-400 dark:focus:border-neutral-600 cursor-pointer bg-white dark:bg-neutral-900 border-neutral-200 dark:border-neutral-800 text-neutral-700 dark:text-neutral-300"
-                >
-                  <option value="all">Semua Keputusan</option>
-                  <option value="Diterima">Diterima ({stats.acceptedCount})</option>
-                  <option value="Revisi Kecil">Revisi Kecil ({stats.minorRevisionCount})</option>
-                  <option value="Revisi">Revisi ({stats.revisionCount})</option>
-                  <option value="Revisi Total">Revisi Total ({stats.totalRevisionCount})</option>
-                  <option value="Ditolak">Ditolak ({stats.rejectedCount})</option>
-                </select>
-              </div>
-
-              {/* 2. Tipe Soal */}
-              <div className="space-y-1">
-                <label className="text-[10px] font-bold uppercase tracking-wider text-neutral-400 block px-0.5">
-                  Tipe Soal
-                </label>
-                <select
-                  value={typeFilter}
-                  onChange={(e) => setTypeFilter(e.target.value)}
-                  className="h-8.5 w-full px-2.5 rounded-md border text-xs font-medium transition-all focus:outline-none focus:border-neutral-400 dark:focus:border-neutral-600 cursor-pointer bg-white dark:bg-neutral-900 border-neutral-200 dark:border-neutral-800 text-neutral-700 dark:text-neutral-300"
-                >
-                  <option value="all">Semua Tipe Soal</option>
-                  <option value="pilihan_ganda">Pilihan Ganda</option>
-                  <option value="pilihan_ganda_kompleks">Pilihan Ganda Kompleks</option>
-                  <option value="benar_salah">Benar / Salah</option>
-                  <option value="menjodohkan">Menjodohkan</option>
-                  <option value="isian_singkat">Isian Singkat</option>
-                  <option value="uraian">Uraian</option>
-                  <option value="urutkan">Urutkan</option>
-                  <option value="drag_drop">Drag &amp; Drop</option>
-                  <option value="klasifikasi">Klasifikasi</option>
-                  <option value="matriks">Matriks</option>
-                  <option value="isian_rumpang">Isian Rumpang</option>
-                  <option value="hotspot">Hotspot</option>
-                </select>
-              </div>
-
-              {/* 3. Tingkat Kesukaran (P) */}
-              <div className="space-y-1">
-                <label className="text-[10px] font-bold uppercase tracking-wider text-neutral-400 block px-0.5">
-                  Kesukaran (P)
-                </label>
-                <select
-                  value={difficultyFilter}
-                  onChange={(e) => setDifficultyFilter(e.target.value)}
-                  className="h-8.5 w-full px-2.5 rounded-md border text-xs font-medium transition-all focus:outline-none focus:border-neutral-400 dark:focus:border-neutral-600 cursor-pointer bg-white dark:bg-neutral-900 border-neutral-200 dark:border-neutral-800 text-neutral-700 dark:text-neutral-300"
-                >
-                  <option value="all">Semua Kesukaran (P)</option>
-                  <option value="mudah">Mudah (P &gt; 0.70)</option>
-                  <option value="sedang">Sedang (0.30 - 0.70)</option>
-                  <option value="sukar">Sukar (P &lt; 0.30)</option>
-                </select>
-              </div>
-
-              {/* 4. Daya Pembeda (D) */}
-              <div className="space-y-1">
-                <label className="text-[10px] font-bold uppercase tracking-wider text-neutral-400 block px-0.5">
-                  Daya Pembeda (D)
-                </label>
-                <select
-                  value={discriminationFilter}
-                  onChange={(e) => setDiscriminationFilter(e.target.value)}
-                  className="h-8.5 w-full px-2.5 rounded-md border text-xs font-medium transition-all focus:outline-none focus:border-neutral-400 dark:focus:border-neutral-600 cursor-pointer bg-white dark:bg-neutral-900 border-neutral-200 dark:border-neutral-800 text-neutral-700 dark:text-neutral-300"
-                >
-                  <option value="all">Semua Daya Beda (D)</option>
-                  <option value="sangat_baik">Sangat Baik (D ≥ 0.40)</option>
-                  <option value="baik">Baik (0.30 ≤ D &lt; 0.40)</option>
-                  <option value="cukup">Cukup (0.20 ≤ D &lt; 0.30)</option>
-                  <option value="rendah">Rendah (0.00 ≤ D &lt; 0.20)</option>
-                  <option value="negatif">Negatif (D &lt; 0.00)</option>
-                </select>
-              </div>
-
-              {/* 5. Point-Biserial (r_pb) */}
-              <div className="space-y-1">
-                <label className="text-[10px] font-bold uppercase tracking-wider text-neutral-400 block px-0.5">
-                  Point-Biserial (r_pb)
-                </label>
-                <select
-                  value={rpbFilter}
-                  onChange={(e) => setRpbFilter(e.target.value)}
-                  className="h-8.5 w-full px-2.5 rounded-md border text-xs font-medium transition-all focus:outline-none focus:border-neutral-400 dark:focus:border-neutral-600 cursor-pointer bg-white dark:bg-neutral-900 border-neutral-200 dark:border-neutral-800 text-neutral-700 dark:text-neutral-300"
-                >
-                  <option value="all">Semua Point-Biserial</option>
-                  <option value="sangat_baik">Sangat Baik (r_pb ≥ 0.40)</option>
-                  <option value="baik">Baik (0.30 ≤ r_pb &lt; 0.40)</option>
-                  <option value="cukup">Cukup (0.20 ≤ r_pb &lt; 0.30)</option>
-                  <option value="rendah">Rendah (0.00 ≤ r_pb &lt; 0.20)</option>
-                  <option value="negatif">Negatif (r_pb &lt; 0.00)</option>
-                </select>
-              </div>
-            </div>
-          </div>
-        </NeonCard>
-
-        {/* 6. QUESTION ANALYSIS LIST (3-LAYER CTT ARCHITECTURE) */}
-        <div className="space-y-3.5">
-          {loading ? (
-            <div className="space-y-3">
-              {Array.from({ length: 3 }).map((_, i) => (
-                <NeonCard key={i} className="p-4 sm:p-5 space-y-3">
-                  <div className="flex items-center justify-between">
-                    <Skeleton className="h-5 w-32 rounded-md" />
-                    <Skeleton className="h-5 w-24 rounded-md" />
-                  </div>
-                  <Skeleton className="h-10 w-full rounded-md" />
-                  <Skeleton className="h-16 w-full rounded-md" />
-                </NeonCard>
-              ))}
-            </div>
-          ) : filteredQuestions.length === 0 ? (
-            <NeonCard className="p-10 text-center print:hidden">
-              <div className="w-12 h-12 rounded-xl bg-neutral-100 dark:bg-neutral-800 text-neutral-400 flex items-center justify-center mx-auto mb-3">
-                <Search className="h-6 w-6" />
-              </div>
-              <h3 className="text-sm font-semibold text-neutral-800 dark:text-neutral-100">
-                Tidak Ada Butir Soal yang Cocok
-              </h3>
-              <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-1 max-w-md mx-auto">
-                {analyzedQuestions.length === 0
-                  ? "Belum ada data butir soal atau jawaban siswa pada ruang ujian yang dipilih. Pastikan siswa telah mengerjakan ujian."
-                  : "Tidak ditemukan butir soal yang sesuai dengan kata kunci atau kriteria filter yang Anda terapkan."}
-              </p>
-              {analyzedQuestions.length > 0 && (
-                <Button
-                  variant="outline"
-                  size="sm"
+            breadcrumbs={
+              <>
+                <button
+                  type="button"
                   onClick={() => {
-                    setSearchQuery("");
-                    setTypeFilter("all");
-                    setVerdictFilter("all");
-                    setDifficultyFilter("all");
-                    setDiscriminationFilter("all");
-                    setRpbFilter("all");
+                    setSelectedRoomId("");
+                    setSearchParams({});
                   }}
-                  className="mt-3 text-xs font-semibold cursor-pointer"
+                  className="hover:text-emerald-600 dark:hover:text-emerald-400 transition-colors shrink-0 cursor-pointer font-medium"
                 >
-                  Reset Semua Filter
-                </Button>
-              )}
-            </NeonCard>
-          ) : (
-          filteredQuestions.map((q) => {
-          const isExpanded = !!expandedQuestionIds[q.id];
-          const verdictInfo = q.verdictDetail;
-
-          const getNeonVerdictVariant = (verdict: string): "emerald" | "amber" | "warning" | "rose" | "neutral" => {
-            switch (verdict) {
-              case "Diterima":
-                return "emerald";
-              case "Revisi Kecil":
-                return "amber";
-              case "Revisi":
-                return "amber";
-              case "Revisi Total":
-                return "warning";
-              case "Ditolak":
-                return "rose";
-              default:
-                return "neutral";
+                  Pilih Ruang
+                </button>
+                <span>/</span>
+                <span className="font-medium text-neutral-700 dark:text-neutral-300 shrink-0">
+                  {examMeta.subjectName || "Mata Pelajaran"}
+                </span>
+                <span>•</span>
+                <span className="truncate max-w-[280px] sm:max-w-[400px]">
+                  {examMeta.title || "Paket Ujian"}
+                </span>
+              </>
             }
-          };
+            actions={
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar max-w-full pb-1 sm:pb-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedRoomId("");
+                    setSearchParams({});
+                  }}
+                  className="inline-flex items-center gap-1.5 h-8 px-3 text-xs font-medium bg-white dark:bg-neutral-850 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-neutral-700 dark:text-neutral-200 border border-neutral-200 dark:border-neutral-800 rounded-md shadow-2xs transition-colors cursor-pointer"
+                  title="Pilih sesi ruang ujian lain"
+                >
+                  <GitBranch className="h-3.5 w-3.5 text-neutral-400" />
+                  <span>Ganti Ruang</span>
+                </button>
 
-          return (
-            <NeonCard
-              key={q.id}
-              className={cn(
-                "print-card transition-all duration-150 overflow-hidden",
-                "print:border-neutral-300 print:shadow-none print:mb-4 print:bg-white",
-                verdictInfo.keyAlert
-                  ? "border-rose-300/80 dark:border-rose-800/70"
-                  : "hover:border-neutral-300 dark:hover:border-neutral-700"
-              )}
-            >
-              {/* Header Butir Soal */}
-              <div
-                onClick={() => toggleExpand(q.id)}
-                className="p-3.5 sm:p-4 flex flex-col md:flex-row md:items-center justify-between gap-3 cursor-pointer select-none bg-white dark:bg-[#0f1115] hover:bg-neutral-50/70 dark:hover:bg-neutral-900/40 transition-colors print:bg-white print:p-2"
-              >
-                <div className="flex items-start sm:items-center gap-2.5 sm:gap-3 min-w-0">
-                  <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-md bg-neutral-100 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 flex items-center justify-center font-mono font-bold text-xs text-neutral-800 dark:text-neutral-200 shrink-0">
-                    #{q.index}
+                <button
+                  type="button"
+                  onClick={() => setShowGuideModal(true)}
+                  className="inline-flex items-center gap-1.5 h-8 px-3 text-xs font-medium bg-white dark:bg-neutral-850 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-neutral-700 dark:text-neutral-200 border border-neutral-200 dark:border-neutral-800 rounded-md shadow-2xs transition-colors cursor-pointer"
+                  title="Lihat kriteria dan rumus psikometri Ebel & Arikunto"
+                >
+                  <HelpCircle className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400" />
+                  <span>Panduan Rumus</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleExportExcel}
+                  disabled={loading || analyzedQuestions.length === 0}
+                  className="inline-flex items-center gap-1.5 h-8 px-3 text-xs font-medium bg-white dark:bg-neutral-850 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-neutral-700 dark:text-neutral-200 border border-neutral-200 dark:border-neutral-800 rounded-md shadow-2xs transition-colors cursor-pointer disabled:opacity-50 disabled:pointer-events-none"
+                  title="Unduh Rekap Lengkap ke format Excel (3 Sheet + Opsi A-E)"
+                >
+                  <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                  <span>Export Excel</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handlePrint}
+                  disabled={loading || analyzedQuestions.length === 0}
+                  className="inline-flex items-center gap-1.5 h-8 px-3 text-xs font-medium bg-white dark:bg-neutral-850 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-neutral-700 dark:text-neutral-200 border border-neutral-200 dark:border-neutral-800 rounded-md shadow-2xs transition-colors cursor-pointer disabled:opacity-50 disabled:pointer-events-none"
+                  title="Cetak format resmi A4"
+                >
+                  <Printer className="h-3.5 w-3.5 text-neutral-400" />
+                  <span>Cetak</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={loadAnalysisData}
+                  disabled={loading}
+                  className="inline-flex items-center gap-1.5 h-8 px-2.5 text-xs font-mono rounded-md border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-850 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-neutral-700 dark:text-neutral-300 shadow-2xs transition-colors cursor-pointer disabled:opacity-50 disabled:pointer-events-none"
+                  title="Kalkulasi ulang data psikometri"
+                >
+                  <RefreshCw className={cn("h-3 w-3 text-neutral-400", loading && "animate-spin text-emerald-500")} />
+                  <span className="font-sans font-medium text-neutral-500">Refresh</span>
+                </button>
+              </div>
+            }
+          />
+
+          {/* 2. RUANG UJIAN SELECTOR & EXAM METADATA (Screen Only) */}
+          <NeonCard className="print:hidden">
+            <div className="p-4 sm:p-5 space-y-3.5">
+              {/* Top: Ruang Ujian Selector with Clean Label */}
+              <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-8 h-8 rounded-lg bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 flex items-center justify-center shrink-0">
+                    <Layers className="h-4 w-4" />
                   </div>
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap">
-                      <span className="text-[11px] font-bold uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
-                        {q.type.replace(/_/g, " ")}
-                      </span>
-                      {q.groupId && (
-                        <NeonBadge variant="purple" size="xs">
-                          Literasi
-                        </NeonBadge>
-                      )}
-                      {q.type === "benar_salah" && q.statements && q.statements.length > 0 ? (
-                        <NeonBadge variant="neutral" mono size="xs">
-                          Kunci: {q.statements.map((s, idx) => `${idx + 1}:${(s.answer || "benar").toUpperCase().charAt(0)}`).join(" ")}
-                        </NeonBadge>
-                      ) : q.type === "pilihan_ganda_kompleks" && q.choices ? (
-                        <NeonBadge variant="neutral" mono size="xs">
-                          Kunci: {Object.keys(q.choices).filter(k => q.choices![k]?.isCorrect).map(k => k.toUpperCase()).sort().join(", ") || q.answerKey || "-"}
-                        </NeonBadge>
-                      ) : q.answerKey ? (
-                        <NeonBadge variant="neutral" mono size="xs">
-                          Kunci: {q.answerKey}
-                        </NeonBadge>
-                      ) : null}
-
-                      {verdictInfo.keyAlert && (
-                        <NeonBadge variant="rose" pulse size="xs">
-                          <AlertTriangle className="h-3 w-3 mr-1" />
-                          Cek Kunci
-                        </NeonBadge>
-                      )}
-                    </div>
-
-                    {!isExpanded && (
-                      <div className="text-xs text-neutral-600 dark:text-neutral-400 line-clamp-1 max-w-2xl font-normal mt-1 print:hidden">
-                        <MathText content={q.text || "Tanpa teks pertanyaan"} />
-                      </div>
-                    )}
+                  <div>
+                    <span className="text-xs sm:text-sm font-semibold text-neutral-800 dark:text-neutral-100 block">
+                      Pilih Ruang Ujian yang Dianalisis
+                    </span>
+                    <span className="text-[11px] text-neutral-500 dark:text-neutral-400">
+                      Sesi ujian aktif untuk memuat data analisis psikometri
+                    </span>
                   </div>
                 </div>
 
-                {/* Metrik Mini di Header */}
-                <div className="flex items-center justify-between md:justify-end gap-2 sm:gap-3 shrink-0 w-full md:w-auto pt-2 md:pt-0 border-t md:border-t-0 border-neutral-100 dark:border-neutral-800/80">
-                  <div className="flex items-center gap-2 sm:gap-3">
-                    <div className="text-left md:text-right text-xs">
-                      <span className="text-[10px] text-neutral-400 font-medium uppercase block">P (Sukar)</span>
-                      <span className="font-mono font-bold text-neutral-800 dark:text-neutral-200">
-                        {q.difficultyIndex.toFixed(2)}{" "}
-                        <span className={cn(
-                          "text-[10px] font-sans font-semibold",
-                          q.difficultyCategory === "Sedang" ? "text-emerald-600 dark:text-emerald-400" : (q.difficultyCategory === "Mudah" ? "text-sky-600 dark:text-sky-400" : "text-amber-600 dark:text-amber-400")
-                        )}>
-                          {q.difficultyCategory}
-                        </span>
+                <div className="w-full md:w-[420px] lg:w-[480px]">
+                  <select
+                    value={selectedRoomId}
+                    onChange={(e) => handleRoomChange(e.target.value)}
+                    disabled={loadingRooms}
+                    className="w-full bg-neutral-50 dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-lg px-3 py-2 text-xs sm:text-sm font-medium text-neutral-900 dark:text-neutral-100 focus:ring-1 focus:ring-emerald-500 focus:outline-none transition-all cursor-pointer shadow-2xs"
+                  >
+                    {roomList.length === 0 ? (
+                      <option value="">Belum ada ruang ujian</option>
+                    ) : (
+                      roomList.map((room) => {
+                        const resolved = resolveAcademicPeriod(room, managedExamGroups);
+                        const periodLabel = (resolved.academicYear || resolved.semester)
+                          ? ` [${formatAcademicPeriodLabel(resolved.academicYear, resolved.semester)}]`
+                          : "";
+                        return (
+                          <option key={room.id} value={room.id}>
+                            {room.name} • {room.examTitle} ({room.subjectName}){periodLabel}
+                          </option>
+                        );
+                      })
+                    )}
+                  </select>
+                </div>
+              </div>
+
+              {/* Bottom: Clean Integrated Metadata Badges */}
+              <div className="pt-3 border-t border-neutral-100 dark:border-neutral-800/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+                <div className="flex flex-col sm:flex-row sm:items-center gap-3 sm:gap-6 min-w-0">
+                  {/* Meta 1: Ujian / Paket */}
+                  <div className="flex items-center gap-2 min-w-0">
+                    <FileText className="h-4 w-4 text-neutral-400 shrink-0" />
+                    <div className="min-w-0">
+                      <span className="text-[10px] font-bold text-neutral-400 uppercase tracking-wider block">
+                        Ujian / Paket
                       </span>
-                    </div>
-
-                    <div className="h-6 w-px bg-neutral-200 dark:bg-neutral-800" />
-
-                    <div className="text-left md:text-right text-xs">
-                      <span className="text-[10px] text-neutral-400 font-medium uppercase block">D (Beda)</span>
-                      <span className={cn(
-                        "font-mono font-bold",
-                        q.discriminationIndex >= 0.40 ? "text-emerald-600 dark:text-emerald-400" : (q.discriminationIndex >= 0.30 ? "text-sky-600 dark:text-sky-400" : (q.discriminationIndex >= 0.20 ? "text-amber-600 dark:text-amber-400" : "text-rose-600 dark:text-rose-400"))
-                      )}>
-                        {q.discriminationIndex >= 0 ? `+${q.discriminationIndex.toFixed(2)}` : q.discriminationIndex.toFixed(2)}
-                      </span>
-                    </div>
-
-                    <div className="h-6 w-px bg-neutral-200 dark:bg-neutral-800 hidden sm:block" />
-
-                    <div className="text-left md:text-right text-xs hidden sm:block">
-                      <span className="text-[10px] text-neutral-400 font-medium uppercase block">r_pb</span>
-                      <span className="font-mono font-bold text-neutral-700 dark:text-neutral-300">
-                        {q.pointBiserial >= 0 ? `+${q.pointBiserial.toFixed(2)}` : q.pointBiserial.toFixed(2)}
+                      <span className="text-xs font-semibold text-neutral-800 dark:text-neutral-200 block truncate max-w-[240px] sm:max-w-xs md:max-w-sm" title={examMeta.title}>
+                        {examMeta.title || "-"}
                       </span>
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-2">
-                    {/* Verdict badge */}
-                    <NeonBadge variant={getNeonVerdictVariant(verdictInfo.verdict)} size="sm">
-                      {verdictInfo.badgeLabel}
-                    </NeonBadge>
+                  <div className="hidden sm:block h-6 w-px bg-neutral-200 dark:bg-neutral-800 shrink-0" />
 
-                    <div className="text-neutral-400 hover:text-neutral-600 dark:hover:text-neutral-200 p-1 print:hidden shrink-0">
-                      {isExpanded ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
+                  {/* Meta 2: Mata Pelajaran & Guru */}
+                  <div className="flex items-center gap-2 min-w-0">
+                    <BookOpen className="h-4 w-4 text-neutral-400 shrink-0" />
+                    <div className="min-w-0">
+                      <span className="text-[10px] font-bold text-neutral-400 uppercase tracking-wider block">
+                        Mata Pelajaran & Guru
+                      </span>
+                      <span className="text-xs font-semibold text-neutral-800 dark:text-neutral-200 truncate block max-w-[200px] sm:max-w-xs">
+                        {examMeta.subjectName || "-"}
+                        <span className="text-[11px] text-neutral-500 dark:text-neutral-400 ml-1.5 font-normal">
+                          ({examMeta.teacherName || "-"})
+                        </span>
+                      </span>
                     </div>
+                  </div>
+                </div>
+
+                {/* Meta 3: Sampel Peserta */}
+                <div className="flex items-center gap-2 bg-neutral-50 dark:bg-neutral-900/60 px-3 py-1.5 rounded-lg border border-neutral-200/80 dark:border-neutral-800 text-neutral-700 dark:text-neutral-300 w-full sm:w-auto shrink-0 justify-between sm:justify-start">
+                  <Users className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  <div>
+                    <span className="text-[10px] font-bold text-neutral-400 uppercase tracking-wider block">
+                      Sampel Peserta (Kelley 27%)
+                    </span>
+                    <span className="text-xs font-bold text-neutral-900 dark:text-neutral-100">
+                      {examMeta.totalParticipants} Siswa
+                      <span className="text-[11px] text-neutral-500 dark:text-neutral-400 ml-1.5 font-normal">
+                        (Atas/Bawah: {examMeta.upperCount} Siswa)
+                      </span>
+                    </span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </NeonCard>
+
+          {/* 3. EXECUTIVE SUMMARY / PSYCHOMETRIC OVERVIEW (Screen Only) */}
+          <NeonStatGrid cols={4} className="print:hidden">
+            {/* P: Kesukaran */}
+            <NeonStatCard
+              label="Kesukaran (P)"
+              actionSlot={<MetricInfoTooltip type="difficulty" side="bottom" />}
+              value={
+                <div className="flex items-baseline gap-2">
+                  <span className="text-2xl font-mono font-bold text-neutral-900 dark:text-neutral-100">
+                    {stats.avgP.toFixed(2)}
+                  </span>
+                  <NeonBadge
+                    variant={
+                      stats.avgP >= 0.30 && stats.avgP <= 0.70
+                        ? "emerald"
+                        : stats.avgP > 0.70
+                          ? "sky"
+                          : "amber"
+                    }
+                  >
+                    {getDifficultyCategory(stats.avgP)}
+                  </NeonBadge>
+                </div>
+              }
+              subText={
+                <span className="text-[11px] text-neutral-500 dark:text-neutral-400">
+                  {stats.pDist.mudah} Mudah · {stats.pDist.sedang} Sedang · {stats.pDist.sukar} Sukar
+                </span>
+              }
+            />
+
+            {/* D: Daya Pembeda */}
+            <NeonStatCard
+              label="Daya Pembeda (D)"
+              actionSlot={<MetricInfoTooltip type="discrimination" side="bottom" />}
+              value={
+                <div className="flex items-baseline gap-2">
+                  <span
+                    className={cn(
+                      "text-2xl font-mono font-bold",
+                      stats.avgD >= 0.40
+                        ? "text-emerald-600 dark:text-emerald-400"
+                        : stats.avgD >= 0.30
+                          ? "text-sky-600 dark:text-sky-400"
+                          : stats.avgD >= 0.20
+                            ? "text-amber-600 dark:text-amber-400"
+                            : "text-rose-600 dark:text-rose-400"
+                    )}
+                  >
+                    {stats.avgD >= 0 ? `+${stats.avgD.toFixed(2)}` : stats.avgD.toFixed(2)}
+                  </span>
+                  <NeonBadge
+                    variant={
+                      stats.avgD >= 0.40
+                        ? "emerald"
+                        : stats.avgD >= 0.30
+                          ? "sky"
+                          : stats.avgD >= 0.20
+                            ? "amber"
+                            : "rose"
+                    }
+                  >
+                    {getDiscriminationCategory(stats.avgD)}
+                  </NeonBadge>
+                </div>
+              }
+              subText={
+                <span className="text-[11px] text-neutral-500 dark:text-neutral-400">
+                  Kelley 27% ({examMeta.upperCount} Atas / {examMeta.lowerCount} Bawah)
+                </span>
+              }
+            />
+
+            {/* r_pb: Point-Biserial */}
+            <NeonStatCard
+              label="Point-Biserial (r_pb)"
+              actionSlot={<MetricInfoTooltip type="point_biserial" side="bottom" />}
+              value={
+                <div className="flex items-baseline gap-2">
+                  <span className="text-2xl font-mono font-bold text-neutral-900 dark:text-neutral-100">
+                    {stats.avgRpb >= 0 ? `+${stats.avgRpb.toFixed(2)}` : stats.avgRpb.toFixed(2)}
+                  </span>
+                  <NeonBadge
+                    variant={
+                      stats.avgRpb >= 0.30
+                        ? "emerald"
+                        : stats.avgRpb >= 0.20
+                          ? "sky"
+                          : stats.avgRpb >= 0
+                            ? "amber"
+                            : "rose"
+                    }
+                  >
+                    {getPointBiserialCategory(stats.avgRpb)}
+                  </NeonBadge>
+                </div>
+              }
+              subText={
+                <span className="text-[11px] text-neutral-500 dark:text-neutral-400">
+                  Item-Total Pearson Correlation
+                </span>
+              }
+            />
+
+            {/* Efektivitas Pengecoh */}
+            <NeonStatCard
+              label="Efektivitas Pengecoh"
+              actionSlot={<MetricInfoTooltip type="distractor" side="bottom" />}
+              value={
+                <div className="flex items-baseline gap-2">
+                  <span className="text-2xl font-mono font-bold text-neutral-900 dark:text-neutral-100">
+                    {stats.avgDE}%
+                  </span>
+                  <NeonBadge variant="neutral">Rata-rata</NeonBadge>
+                </div>
+              }
+              subText={
+                <span className="text-[11px] text-neutral-500 dark:text-neutral-400">
+                  Syarat: Fo ≥ 5% & nBB &gt; nBA
+                </span>
+              }
+            />
+          </NeonStatGrid>
+
+          {/* 4. STATUS CTT SIGNATURE TABS */}
+          <div className="pt-1 print:hidden">
+            <NeonTabs
+              activeTab={verdictFilter}
+              onChange={(id) => setVerdictFilter(id as any)}
+              tabs={[
+                { id: "all", label: "Semua", count: analyzedQuestions.length },
+                { id: "Diterima", label: "Diterima", count: stats.acceptedCount, indicator: stats.acceptedCount > 0 },
+                { id: "Revisi Kecil", label: "Revisi Kecil", count: stats.minorRevisionCount },
+                { id: "Revisi", label: "Revisi", count: stats.revisionCount },
+                { id: "Revisi Total", label: "Revisi Total", count: stats.totalRevisionCount },
+                { id: "Ditolak", label: "Ditolak", count: stats.rejectedCount },
+              ]}
+              rightSlot={
+                stats.keyAlertCount > 0 ? (
+                  <NeonBadge variant="rose" pulse>
+                    <AlertTriangle className="h-3 w-3 mr-1" />
+                    {stats.keyAlertCount} Perlu Cek Kunci
+                  </NeonBadge>
+                ) : null
+              }
+            />
+          </div>
+
+          {/* 5. FILTER & SEARCH TOOLBAR (Screen Only) */}
+          <NeonCard className="print:hidden">
+            <div className="p-3.5 sm:p-4 space-y-3">
+              {/* Row 1: Search Bar & Global Actions */}
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5">
+                {/* Search Input */}
+                <div className="relative flex-1 min-w-0">
+                  <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-neutral-400" />
+                  <Input
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Cari nomor butir, teks stimulus, atau kata kunci pertanyaan..."
+                    className="pl-9 pr-8 h-9 w-full rounded-md bg-neutral-50/50 dark:bg-neutral-900/40 border-neutral-200 dark:border-neutral-800 text-xs placeholder:text-neutral-400 focus-visible:ring-emerald-500/20"
+                  />
+                  {searchQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setSearchQuery("")}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-neutral-400 hover:text-neutral-600 dark:hover:text-neutral-200 text-xs font-bold p-1 cursor-pointer"
+                      title="Hapus pencarian"
+                    >
+                      ✕
+                    </button>
+                  )}
+                </div>
+
+                {/* Action Buttons: Reset & Expand/Collapse */}
+                <div className="flex items-center justify-between sm:justify-end gap-2 shrink-0">
+                  {activeFiltersCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleResetAllFilters}
+                      className="inline-flex items-center gap-1.5 h-8 px-2.5 text-xs font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 border border-rose-200 dark:border-rose-900/50 rounded-md transition-colors cursor-pointer"
+                      title="Reset semua filter"
+                    >
+                      <RotateCcw className="h-3 w-3" />
+                      <span>Reset ({activeFiltersCount})</span>
+                    </button>
+                  )}
+
+                  <div className="inline-flex items-center rounded-md border border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-neutral-900/40 p-0.5">
+                    <button
+                      type="button"
+                      onClick={() => toggleExpandAll(true)}
+                      className="inline-flex items-center gap-1 h-7 px-2.5 rounded text-xs font-medium text-neutral-600 dark:text-neutral-300 hover:bg-white dark:hover:bg-neutral-800 transition-colors cursor-pointer"
+                      title="Buka semua butir soal"
+                    >
+                      <ChevronDown className="h-3 w-3" />
+                      <span>Buka</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => toggleExpandAll(false)}
+                      className="inline-flex items-center gap-1 h-7 px-2.5 rounded text-xs font-medium text-neutral-600 dark:text-neutral-300 hover:bg-white dark:hover:bg-neutral-800 transition-colors cursor-pointer"
+                      title="Tutup semua butir soal"
+                    >
+                      <ChevronUp className="h-3 w-3" />
+                      <span>Tutup</span>
+                    </button>
                   </div>
                 </div>
               </div>
 
-              {/* Konten Rinci Butir Soal */}
-              <div className={cn("p-3.5 sm:p-5 border-t border-neutral-100 dark:border-neutral-800 space-y-3.5 sm:space-y-4 print:p-3 print:space-y-3 bg-white dark:bg-[#0f1115]", !isExpanded && "hidden print:block")}>
-                {/* 1. Teks Stimulus & Soal */}
-                <div className="space-y-3">
-                  {q.groupText && (
-                    <div className="p-3.5 bg-neutral-50/70 dark:bg-neutral-900/40 border border-neutral-200/80 dark:border-neutral-800 rounded-lg text-xs text-neutral-800 dark:text-neutral-200 leading-relaxed print:bg-slate-50 print:border-slate-300">
-                      <span className="font-bold block text-xs text-neutral-500 dark:text-neutral-400 uppercase tracking-wider mb-1">
-                        Materi Stimulus / Teks Wacana
-                      </span>
-                      <MathText content={q.groupText} />
-                    </div>
-                  )}
-
-                  <div className="text-sm text-neutral-800 dark:text-neutral-200 font-medium leading-relaxed">
-                    <MathText content={q.text} />
-                  </div>
-
-                  {/* Teks Opsi Jawaban (Print Only View) */}
-                  {q.choices && (
-                    <div className="hidden print:grid grid-cols-2 gap-1.5 text-[11px] pt-2">
-                      {Object.entries(q.choices).map(([key, ch]) => {
-                        const isCorr = ch.isCorrect || (q.answerKey && q.answerKey.toUpperCase().includes(key.toUpperCase()));
-                        return (
-                          <div key={key} className={cn("p-2 rounded border text-left flex items-start gap-1.5", isCorr ? "border-slate-900 font-bold bg-slate-100" : "border-slate-200")}>
-                            <span className="font-bold shrink-0">{key.toUpperCase()}.</span>
-                            <div className="flex-1">
-                              <MathText content={ch.text} />
-                            </div>
-                            {isCorr && <span className="ml-1 text-xs uppercase font-bold text-emerald-700 shrink-0">[Kunci]</span>}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-
-                  {/* Teks Pernyataan Benar/Salah (Tampil Penuh di Layar & Cetak) */}
-                  {q.type === "benar_salah" && q.statements && q.statements.length > 0 && (
-                    <div className="mt-3 p-3.5 sm:p-4 bg-neutral-50/70 dark:bg-neutral-900/40 rounded-lg border border-neutral-200/80 dark:border-neutral-800 space-y-2.5 print:bg-white print:border-slate-300 print:p-2.5">
-                      <div className="flex items-center justify-between pb-2 border-b border-neutral-200/80 dark:border-neutral-800">
-                        <span className="text-xs font-bold text-neutral-700 dark:text-neutral-300 uppercase tracking-wider flex items-center gap-1.5">
-                          <CheckSquare className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
-                          Daftar Pernyataan &amp; Kunci Jawaban
-                        </span>
-                        <span className="text-[11px] text-neutral-400 font-mono">
-                          {q.statements.length} Pernyataan
-                        </span>
-                      </div>
-                      <div className="space-y-2 pt-0.5">
-                        {q.statements.map((st, sIdx) => {
-                          const isBenar = (st.answer || "benar").toLowerCase() === "benar";
-                          return (
-                            <div
-                              key={st.id || sIdx}
-                              className="p-2.5 sm:p-3 rounded-lg border border-neutral-200/80 dark:border-neutral-800 bg-white dark:bg-neutral-900 flex items-start gap-2.5 sm:gap-3 shadow-2xs print:border-slate-300 print:p-2"
-                            >
-                              <span className="font-mono font-bold text-xs px-2 py-0.5 rounded bg-neutral-100 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300 shrink-0">
-                                #{sIdx + 1}
-                              </span>
-                              <div className="flex-1 text-xs text-neutral-800 dark:text-neutral-200 font-medium leading-relaxed">
-                                <MathText content={st.text} />
-                              </div>
-                              <NeonBadge variant={isBenar ? "emerald" : "rose"} size="xs">
-                                {isBenar ? "BENAR" : "SALAH"}
-                              </NeonBadge>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
-
-                  {q.imageUrl && (
-                    <div className="max-w-md pt-2">
-                      <SmartImage src={q.imageUrl} alt={`Gambar Soal ${q.index}`} className="rounded-lg border border-neutral-200 dark:border-neutral-800 max-h-64 object-contain" />
-                    </div>
-                  )}
+              {/* Row 2: 5 Structured Filter Dropdowns */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-2 pt-2.5 border-t border-neutral-100 dark:border-neutral-800">
+                {/* 1. Keputusan CTT */}
+                <div className="space-y-1">
+                  <label className="text-[10px] font-bold uppercase tracking-wider text-neutral-400 block px-0.5">
+                    Keputusan CTT
+                  </label>
+                  <select
+                    value={verdictFilter}
+                    onChange={(e) => setVerdictFilter(e.target.value)}
+                    className="h-8.5 w-full px-2.5 rounded-md border text-xs font-medium transition-all focus:outline-none focus:border-neutral-400 dark:focus:border-neutral-600 cursor-pointer bg-white dark:bg-neutral-900 border-neutral-200 dark:border-neutral-800 text-neutral-700 dark:text-neutral-300"
+                  >
+                    <option value="all">Semua Keputusan</option>
+                    <option value="Diterima">Diterima ({stats.acceptedCount})</option>
+                    <option value="Revisi Kecil">Revisi Kecil ({stats.minorRevisionCount})</option>
+                    <option value="Revisi">Revisi ({stats.revisionCount})</option>
+                    <option value="Revisi Total">Revisi Total ({stats.totalRevisionCount})</option>
+                    <option value="Ditolak">Ditolak ({stats.rejectedCount})</option>
+                  </select>
                 </div>
 
-                {/* 2. RINGKASAN METRIK PSIKOMETRI BUTIR (CTT) */}
-                <div className="bg-neutral-50/70 dark:bg-neutral-900/40 rounded-lg p-3 sm:p-3.5 border border-neutral-200/60 dark:border-neutral-800 grid grid-cols-2 md:grid-cols-4 gap-2.5 sm:gap-3 text-xs">
-                  {/* P */}
-                  <div className="space-y-0.5">
-                    <div className="flex items-center gap-1 text-neutral-500 dark:text-neutral-400">
-                      <span className="text-[11px] font-bold uppercase tracking-wider">Kesukaran (P)</span>
-                      <MetricInfoTooltip type="difficulty" side="bottom" />
-                    </div>
-                    <div className="flex items-baseline gap-1.5">
-                      <span className="text-sm font-mono font-bold text-neutral-900 dark:text-white">
-                        {q.difficultyIndex.toFixed(2)}
-                      </span>
-                      <span className={cn(
-                        "text-[11px] font-semibold",
-                        q.difficultyCategory === "Sedang" ? "text-emerald-600 dark:text-emerald-400" : (q.difficultyCategory === "Mudah" ? "text-sky-600 dark:text-sky-400" : "text-amber-600 dark:text-amber-400")
-                      )}>
-                        {q.difficultyCategory}
-                      </span>
-                    </div>
-                    <p className="text-[11px] text-neutral-500 dark:text-neutral-400">
-                      B/N: {q.totalCorrect}/{q.totalAnswered} Siswa ({Math.round(q.difficultyIndex * 100)}%)
-                    </p>
-                  </div>
-
-                  {/* D */}
-                  <div className="space-y-0.5">
-                    <div className="flex items-center gap-1 text-neutral-500 dark:text-neutral-400">
-                      <span className="text-[11px] font-bold uppercase tracking-wider">Daya Beda (D)</span>
-                      <MetricInfoTooltip type="discrimination" side="bottom" />
-                    </div>
-                    <div className="flex items-baseline gap-1.5">
-                      <span className={cn(
-                        "text-sm font-mono font-bold",
-                        q.discriminationIndex >= 0.40 ? "text-emerald-600 dark:text-emerald-400" : (q.discriminationIndex >= 0.30 ? "text-sky-600 dark:text-sky-400" : (q.discriminationIndex >= 0.20 ? "text-amber-600 dark:text-amber-400" : "text-rose-600 dark:text-rose-400"))
-                      )}>
-                        {q.discriminationIndex >= 0 ? `+${q.discriminationIndex.toFixed(2)}` : q.discriminationIndex.toFixed(2)}
-                      </span>
-                      <span className="text-[11px] font-semibold text-neutral-500 dark:text-neutral-400">
-                        {q.discriminationCategory}
-                      </span>
-                    </div>
-                    <p className="text-[11px] text-neutral-500 dark:text-neutral-400 truncate" title={`Ba: ${q.upperGroupCorrect}/${examMeta.upperCount} vs Bb: ${q.lowerGroupCorrect}/${examMeta.lowerCount}`}>
-                      Ba: {q.upperGroupCorrect} vs Bb: {q.lowerGroupCorrect} (Δ {q.upperGroupCorrect - q.lowerGroupCorrect})
-                    </p>
-                  </div>
-
-                  {/* r_pb */}
-                  <div className="space-y-0.5">
-                    <div className="flex items-center gap-1 text-neutral-500 dark:text-neutral-400">
-                      <span className="text-[11px] font-bold uppercase tracking-wider">Point-Biserial</span>
-                      <MetricInfoTooltip type="point_biserial" side="bottom" />
-                    </div>
-                    <div className="flex items-baseline gap-1.5">
-                      <span className="text-sm font-mono font-bold text-neutral-900 dark:text-white">
-                        {q.pointBiserial >= 0 ? `+${q.pointBiserial.toFixed(2)}` : q.pointBiserial.toFixed(2)}
-                      </span>
-                      <span className="text-[11px] font-semibold text-neutral-500 dark:text-neutral-400">
-                        {q.pointBiserialCategory}
-                      </span>
-                    </div>
-                    <p className="text-[11px] text-neutral-500 dark:text-neutral-400 truncate">
-                      Item-Total Pearson
-                    </p>
-                  </div>
-
-                  {/* DE */}
-                  <div className="space-y-0.5">
-                    <div className="flex items-center gap-1 text-neutral-500 dark:text-neutral-400">
-                      <span className="text-[11px] font-bold uppercase tracking-wider">Efektivitas Pengecoh</span>
-                      <MetricInfoTooltip type="distractor" side="bottom" />
-                    </div>
-                    <div className="flex items-baseline gap-1.5">
-                      <span className="text-sm font-mono font-bold text-neutral-900 dark:text-white">
-                        {q.distractorEfficiency}%
-                      </span>
-                      <span className="text-[11px] font-semibold text-neutral-500 dark:text-neutral-400">
-                        {q.effectiveDistractorCount}/{q.totalDistractorCount} Efektif
-                      </span>
-                    </div>
-                    <p className="text-[11px] text-neutral-500 dark:text-neutral-400 truncate">
-                      Fo ≥ 5% &amp; nBB &gt; nBA
-                    </p>
-                  </div>
+                {/* 2. Tipe Soal */}
+                <div className="space-y-1">
+                  <label className="text-[10px] font-bold uppercase tracking-wider text-neutral-400 block px-0.5">
+                    Tipe Soal
+                  </label>
+                  <select
+                    value={typeFilter}
+                    onChange={(e) => setTypeFilter(e.target.value)}
+                    className="h-8.5 w-full px-2.5 rounded-md border text-xs font-medium transition-all focus:outline-none focus:border-neutral-400 dark:focus:border-neutral-600 cursor-pointer bg-white dark:bg-neutral-900 border-neutral-200 dark:border-neutral-800 text-neutral-700 dark:text-neutral-300"
+                  >
+                    <option value="all">Semua Tipe Soal</option>
+                    <option value="pilihan_ganda">Pilihan Ganda</option>
+                    <option value="pilihan_ganda_kompleks">Pilihan Ganda Kompleks</option>
+                    <option value="benar_salah">Benar / Salah</option>
+                    <option value="menjodohkan">Menjodohkan</option>
+                    <option value="isian_singkat">Isian Singkat</option>
+                    <option value="uraian">Uraian</option>
+                    <option value="urutkan">Urutkan</option>
+                    <option value="drag_drop">Drag &amp; Drop</option>
+                    <option value="klasifikasi">Klasifikasi</option>
+                    <option value="matriks">Matriks</option>
+                    <option value="isian_rumpang">Isian Rumpang</option>
+                    <option value="hotspot">Hotspot</option>
+                  </select>
                 </div>
 
-                {/* 3. EVALUASI PSIKOMETRI & TINDAK LANJUT GURU (Consolidated) */}
-                <div className="rounded-lg border border-neutral-200/80 dark:border-neutral-800 bg-white dark:bg-neutral-900/60 p-3.5 sm:p-4 space-y-3">
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pb-2.5 border-b border-neutral-100 dark:border-neutral-800">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      {verdictInfo.verdict === "Diterima" ? (
-                        <CheckCircle2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                      ) : verdictInfo.verdict === "Ditolak" ? (
-                        <XCircle className="h-4 w-4 text-rose-600 dark:text-rose-400 shrink-0" />
-                      ) : (
-                        <AlertTriangle className="h-4 w-4 text-amber-500 shrink-0" />
-                      )}
-
-                      <h4 className="text-xs font-bold text-neutral-900 dark:text-white">
-                        {verdictInfo.summaryTitle}
-                      </h4>
-
-                      {/* Anomaly flags tags */}
-                      {q.flags && q.flags.length > 0 ? (
-                        q.flags.map((flag, flIdx) => (
-                          <NeonBadge
-                            key={flIdx}
-                            variant={flag.includes("NEGATIF") || flag.includes("KUNCI") ? "rose" : "amber"}
-                            size="xs"
-                          >
-                            {flag}
-                          </NeonBadge>
-                        ))
-                      ) : (
-                        <NeonBadge variant="emerald" size="xs">
-                          Parameter Normal
-                        </NeonBadge>
-                      )}
-                    </div>
-
-                    {/* Primary Action Button: Revisi Pilihan AI */}
-                    {q.type !== "benar_salah" && q.choices && (
-                      <button
-                        type="button"
-                        onClick={() => handleOpenAIRevision(q)}
-                        className="inline-flex items-center justify-center gap-1.5 h-8 px-3 rounded-md text-xs font-medium bg-neutral-900 hover:bg-neutral-800 text-white dark:bg-neutral-100 dark:text-neutral-900 dark:hover:bg-neutral-200 cursor-pointer shrink-0 shadow-2xs transition-colors"
-                      >
-                        <Sparkles className="h-3.5 w-3.5 text-amber-500" />
-                        <span>Revisi Pilihan AI</span>
-                      </button>
-                    )}
-                  </div>
-
-                  {/* Body: Temuan & Tindak Lanjut */}
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
-                    {/* Temuan Analisis */}
-                    <div className="space-y-1.5 bg-neutral-50/70 dark:bg-neutral-900/40 p-3 rounded-md border border-neutral-100 dark:border-neutral-800/60">
-                      <span className="text-[10px] font-bold uppercase tracking-wider text-neutral-400 block">
-                        Temuan Analisis Psikometri:
-                      </span>
-                      <ul className="space-y-1 text-neutral-600 dark:text-neutral-300">
-                        {verdictInfo.findings.map((f, fIdx) => (
-                          <li key={fIdx} className="flex items-start gap-1.5 leading-relaxed text-[11px]">
-                            <span className="w-1.5 h-1.5 rounded-full bg-neutral-400 mt-1.5 shrink-0" />
-                            <span>{f}</span>
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
-
-                    {/* Rekomendasi Guru */}
-                    <div className="space-y-1.5 bg-neutral-50/70 dark:bg-neutral-900/40 p-3 rounded-md border border-neutral-100 dark:border-neutral-800/60">
-                      <span className="text-[10px] font-bold uppercase tracking-wider text-neutral-400 block">
-                        Rekomendasi Tindak Lanjut:
-                      </span>
-                      <p className="text-[11px] text-neutral-700 dark:text-neutral-200 leading-relaxed font-medium">
-                        {verdictInfo.actionPlan}
-                      </p>
-                    </div>
-                  </div>
+                {/* 3. Tingkat Kesukaran (P) */}
+                <div className="space-y-1">
+                  <label className="text-[10px] font-bold uppercase tracking-wider text-neutral-400 block px-0.5">
+                    Kesukaran (P)
+                  </label>
+                  <select
+                    value={difficultyFilter}
+                    onChange={(e) => setDifficultyFilter(e.target.value)}
+                    className="h-8.5 w-full px-2.5 rounded-md border text-xs font-medium transition-all focus:outline-none focus:border-neutral-400 dark:focus:border-neutral-600 cursor-pointer bg-white dark:bg-neutral-900 border-neutral-200 dark:border-neutral-800 text-neutral-700 dark:text-neutral-300"
+                  >
+                    <option value="all">Semua Kesukaran (P)</option>
+                    <option value="mudah">Mudah (P &gt; 0.70)</option>
+                    <option value="sedang">Sedang (0.30 - 0.70)</option>
+                    <option value="sukar">Sukar (P &lt; 0.30)</option>
+                  </select>
                 </div>
 
-                {/* 4. TABEL DISTRIBUSI PENGECOH (PILIHAN GANDA & KOMPLEKS) (Screen Only) */}
-                {q.type !== "benar_salah" && q.distractors && q.distractors.length > 0 && (
-                  <div className="space-y-2 pt-1 print:hidden">
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 sm:gap-2">
-                      <span className="text-xs font-semibold text-neutral-700 dark:text-neutral-300 uppercase tracking-wider flex items-center gap-1.5">
-                        <Layers className="h-3.5 w-3.5 text-neutral-400 shrink-0" />
-                        <span>
-                          {q.type === "pilihan_ganda_kompleks"
-                            ? "Distribusi Pilihan & Evaluasi Pengecoh (Kompleks)"
-                            : "Distribusi Pemilih & Evaluasi Pengecoh"}
-                        </span>
-                      </span>
-                      <span className="text-[11px] text-neutral-400 font-normal">
-                        Kriteria Efektif: Pemilih ≥ 5% &amp; Kelompok Bawah &gt; Kelompok Atas
-                      </span>
-                    </div>
+                {/* 4. Daya Pembeda (D) */}
+                <div className="space-y-1">
+                  <label className="text-[10px] font-bold uppercase tracking-wider text-neutral-400 block px-0.5">
+                    Daya Pembeda (D)
+                  </label>
+                  <select
+                    value={discriminationFilter}
+                    onChange={(e) => setDiscriminationFilter(e.target.value)}
+                    className="h-8.5 w-full px-2.5 rounded-md border text-xs font-medium transition-all focus:outline-none focus:border-neutral-400 dark:focus:border-neutral-600 cursor-pointer bg-white dark:bg-neutral-900 border-neutral-200 dark:border-neutral-800 text-neutral-700 dark:text-neutral-300"
+                  >
+                    <option value="all">Semua Daya Beda (D)</option>
+                    <option value="sangat_baik">Sangat Baik (D ≥ 0.40)</option>
+                    <option value="baik">Baik (0.30 ≤ D &lt; 0.40)</option>
+                    <option value="cukup">Cukup (0.20 ≤ D &lt; 0.30)</option>
+                    <option value="rendah">Rendah (0.00 ≤ D &lt; 0.20)</option>
+                    <option value="negatif">Negatif (D &lt; 0.00)</option>
+                  </select>
+                </div>
 
-                    <div className="overflow-x-auto rounded-lg border border-neutral-200 dark:border-neutral-800 -mx-1 sm:mx-0">
-                      <table className="w-full text-xs text-left min-w-[620px]">
-                        <thead className="bg-neutral-50/75 dark:bg-neutral-900/60 text-neutral-600 dark:text-neutral-400 font-semibold uppercase text-[11px] border-b border-neutral-200 dark:border-neutral-800">
-                          <tr>
-                            <th className="py-2.5 px-3 w-12 text-center whitespace-nowrap">Opsi</th>
-                            <th className="py-2.5 px-3 min-w-[160px]">Teks Pilihan Jawaban</th>
-                            <th className="py-2.5 px-3 text-center whitespace-nowrap">Total Pemilih</th>
-                            <th className="py-2.5 px-3 text-center whitespace-nowrap">Kel. Atas (Ba)</th>
-                            <th className="py-2.5 px-3 text-center whitespace-nowrap">Kel. Bawah (Bb)</th>
-                            <th className="py-2.5 px-3 text-center whitespace-nowrap">Status</th>
-                            <th className="py-2.5 px-3 min-w-[160px]">Catatan Evaluasi Pengecoh</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-neutral-100 dark:divide-neutral-800/80 font-medium">
-                          {q.distractors.map((dis) => {
-                            let statusVariant: "emerald" | "rose" | "neutral" = "neutral";
-                            let statusLabel = dis.status;
-                            if (dis.isCorrect) {
-                              statusVariant = "emerald";
-                              statusLabel = "Kunci";
-                            } else if (dis.status === "Menyesatkan") {
-                              statusVariant = "rose";
-                            } else if (dis.effective) {
-                              statusVariant = "emerald";
-                              statusLabel = "Efektif";
-                            } else {
-                              statusVariant = "neutral";
-                              statusLabel = "Tidak Efektif";
-                            }
+                {/* 5. Point-Biserial (r_pb) */}
+                <div className="space-y-1">
+                  <label className="text-[10px] font-bold uppercase tracking-wider text-neutral-400 block px-0.5">
+                    Point-Biserial (r_pb)
+                  </label>
+                  <select
+                    value={rpbFilter}
+                    onChange={(e) => setRpbFilter(e.target.value)}
+                    className="h-8.5 w-full px-2.5 rounded-md border text-xs font-medium transition-all focus:outline-none focus:border-neutral-400 dark:focus:border-neutral-600 cursor-pointer bg-white dark:bg-neutral-900 border-neutral-200 dark:border-neutral-800 text-neutral-700 dark:text-neutral-300"
+                  >
+                    <option value="all">Semua Point-Biserial</option>
+                    <option value="sangat_baik">Sangat Baik (r_pb ≥ 0.40)</option>
+                    <option value="baik">Baik (0.30 ≤ r_pb &lt; 0.40)</option>
+                    <option value="cukup">Cukup (0.20 ≤ r_pb &lt; 0.30)</option>
+                    <option value="rendah">Rendah (0.00 ≤ r_pb &lt; 0.20)</option>
+                    <option value="negatif">Negatif (r_pb &lt; 0.00)</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+          </NeonCard>
 
-                            return (
-                              <tr key={dis.key} className={cn("hover:bg-neutral-50/60 dark:hover:bg-neutral-850/50", dis.isCorrect && "bg-emerald-50/20 dark:bg-emerald-950/10")}>
-                                <td className="py-2 px-3 text-center font-mono font-bold text-neutral-800 dark:text-neutral-200 whitespace-nowrap">
-                                  {dis.key}
-                                </td>
-                                <td className="py-2 px-3 text-neutral-700 dark:text-neutral-300 min-w-[160px] max-w-xs">
-                                  <MathText content={dis.text || "-"} />
-                                </td>
-                                <td className="py-2 px-3 text-center font-semibold whitespace-nowrap">
-                                  {dis.totalCount} <span className="text-[11px] text-neutral-400 font-normal">({dis.totalPercent}%)</span>
-                                  <div className="w-16 bg-neutral-100 dark:bg-neutral-800 h-1 rounded-full mx-auto mt-1 overflow-hidden">
-                                    <div
-                                      className={cn("h-full rounded-full", dis.isCorrect ? "bg-emerald-500" : (dis.status === "Menyesatkan" ? "bg-rose-500" : "bg-neutral-400"))}
-                                      style={{ width: `${Math.min(100, dis.totalPercent)}%` }}
-                                    />
-                                  </div>
-                                </td>
-                                <td className="py-2 px-3 text-center font-semibold text-neutral-700 dark:text-neutral-300 whitespace-nowrap font-mono">
-                                  {dis.upperCount} <span className="text-[11px] text-neutral-400 font-normal">({dis.upperPercent}%)</span>
-                                </td>
-                                <td className="py-2 px-3 text-center font-semibold text-neutral-700 dark:text-neutral-300 whitespace-nowrap font-mono">
-                                  {dis.lowerCount} <span className="text-[11px] text-neutral-400 font-normal">({dis.lowerPercent}%)</span>
-                                </td>
-                                <td className="py-2 px-3 text-center whitespace-nowrap">
-                                  <NeonBadge variant={statusVariant} size="xs">
-                                    {statusLabel}
-                                  </NeonBadge>
-                                </td>
-                                <td className="py-2 px-3 text-neutral-600 dark:text-neutral-400 text-[11px] leading-snug min-w-[160px]">
-                                  {dis.note}
-                                </td>
-                              </tr>
-                            );
-                          })}
-                        </tbody>
-                      </table>
+          {/* 6. QUESTION ANALYSIS LIST (3-LAYER CTT ARCHITECTURE) */}
+          <div className="space-y-3.5">
+            {loading ? (
+              <div className="space-y-3">
+                {Array.from({ length: 3 }).map((_, i) => (
+                  <NeonCard key={i} className="p-4 sm:p-5 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <Skeleton className="h-5 w-32 rounded-md" />
+                      <Skeleton className="h-5 w-24 rounded-md" />
                     </div>
-                  </div>
+                    <Skeleton className="h-10 w-full rounded-md" />
+                    <Skeleton className="h-16 w-full rounded-md" />
+                  </NeonCard>
+                ))}
+              </div>
+            ) : filteredQuestions.length === 0 ? (
+              <NeonCard className="p-10 text-center print:hidden">
+                <div className="w-12 h-12 rounded-xl bg-neutral-100 dark:bg-neutral-800 text-neutral-400 flex items-center justify-center mx-auto mb-3">
+                  <Search className="h-6 w-6" />
+                </div>
+                <h3 className="text-sm font-semibold text-neutral-800 dark:text-neutral-100">
+                  Tidak Ada Butir Soal yang Cocok
+                </h3>
+                <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-1 max-w-md mx-auto">
+                  {analyzedQuestions.length === 0
+                    ? "Belum ada data butir soal atau jawaban siswa pada ruang ujian yang dipilih. Pastikan siswa telah mengerjakan ujian."
+                    : "Tidak ditemukan butir soal yang sesuai dengan kata kunci atau kriteria filter yang Anda terapkan."}
+                </p>
+                {analyzedQuestions.length > 0 && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      setSearchQuery("");
+                      setTypeFilter("all");
+                      setVerdictFilter("all");
+                      setDifficultyFilter("all");
+                      setDiscriminationFilter("all");
+                      setRpbFilter("all");
+                    }}
+                    className="mt-3 text-xs font-semibold cursor-pointer"
+                  >
+                    Reset Semua Filter
+                  </Button>
                 )}
+              </NeonCard>
+            ) : (
+              filteredQuestions.map((q) => {
+                const isExpanded = !!expandedQuestionIds[q.id];
+                const verdictInfo = q.verdictDetail;
 
-                {/* 5. TABEL DISTRIBUSI & ANALISIS PERNYATAAN (BENAR / SALAH) (Screen Only) */}
-                {q.type === "benar_salah" && (
-                  <div className="space-y-2 pt-1 print:hidden">
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 sm:gap-2">
-                      <span className="text-xs font-semibold text-neutral-700 dark:text-neutral-300 uppercase tracking-wider flex items-center gap-1.5">
-                        <CheckSquare className="h-3.5 w-3.5 text-neutral-400 shrink-0" />
-                        <span>Distribusi Respon &amp; Analisis Pernyataan (Benar / Salah)</span>
-                      </span>
-                      <span className="text-[11px] text-neutral-400 font-normal">
-                        Kriteria Baik: Daya Beda D ≥ +0.20 &amp; Kesukaran (0.20 ≤ P ≤ 0.90)
-                      </span>
+                const getNeonVerdictVariant = (verdict: string): "emerald" | "amber" | "warning" | "rose" | "neutral" => {
+                  switch (verdict) {
+                    case "Diterima":
+                      return "emerald";
+                    case "Revisi Kecil":
+                      return "amber";
+                    case "Revisi":
+                      return "amber";
+                    case "Revisi Total":
+                      return "warning";
+                    case "Ditolak":
+                      return "rose";
+                    default:
+                      return "neutral";
+                  }
+                };
+
+                return (
+                  <NeonCard
+                    key={q.id}
+                    className={cn(
+                      "print-card transition-all duration-150 overflow-hidden",
+                      "print:border-neutral-300 print:shadow-none print:mb-4 print:bg-white",
+                      verdictInfo.keyAlert
+                        ? "border-rose-300/80 dark:border-rose-800/70"
+                        : "hover:border-neutral-300 dark:hover:border-neutral-700"
+                    )}
+                  >
+                    {/* Header Butir Soal */}
+                    <div
+                      onClick={() => toggleExpand(q.id)}
+                      className="p-3.5 sm:p-4 flex flex-col md:flex-row md:items-center justify-between gap-3 cursor-pointer select-none bg-white dark:bg-[#0f1115] hover:bg-neutral-50/70 dark:hover:bg-neutral-900/40 transition-colors print:bg-white print:p-2"
+                    >
+                      <div className="flex items-start sm:items-center gap-2.5 sm:gap-3 min-w-0">
+                        <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-md bg-neutral-100 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 flex items-center justify-center font-mono font-bold text-xs text-neutral-800 dark:text-neutral-200 shrink-0">
+                          #{q.index}
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap">
+                            <span className="text-[11px] font-bold uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
+                              {q.type.replace(/_/g, " ")}
+                            </span>
+                            {q.groupId && (
+                              <NeonBadge variant="purple" size="xs">
+                                Literasi
+                              </NeonBadge>
+                            )}
+                            {q.type === "benar_salah" && q.statements && q.statements.length > 0 ? (
+                              <NeonBadge variant="neutral" mono size="xs">
+                                Kunci: {q.statements.map((s, idx) => `${idx + 1}:${(s.answer || "benar").toUpperCase().charAt(0)}`).join(" ")}
+                              </NeonBadge>
+                            ) : q.type === "pilihan_ganda_kompleks" && q.choices ? (
+                              <NeonBadge variant="neutral" mono size="xs">
+                                Kunci: {Object.keys(q.choices).filter(k => q.choices![k]?.isCorrect).map(k => k.toUpperCase()).sort().join(", ") || q.answerKey || "-"}
+                              </NeonBadge>
+                            ) : q.answerKey ? (
+                              <NeonBadge variant="neutral" mono size="xs">
+                                Kunci: {q.answerKey}
+                              </NeonBadge>
+                            ) : null}
+
+                            {verdictInfo.keyAlert && (
+                              <NeonBadge variant="rose" pulse size="xs">
+                                <AlertTriangle className="h-3 w-3 mr-1" />
+                                Cek Kunci
+                              </NeonBadge>
+                            )}
+                          </div>
+
+                          {!isExpanded && (
+                            <div className="text-xs text-neutral-600 dark:text-neutral-400 line-clamp-1 max-w-2xl font-normal mt-1 print:hidden">
+                              <MathText content={q.text || "Tanpa teks pertanyaan"} />
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Metrik Mini di Header */}
+                      <div className="flex items-center justify-between md:justify-end gap-2 sm:gap-3 shrink-0 w-full md:w-auto pt-2 md:pt-0 border-t md:border-t-0 border-neutral-100 dark:border-neutral-800/80">
+                        <div className="flex items-center gap-2 sm:gap-3">
+                          <div className="text-left md:text-right text-xs">
+                            <span className="text-[10px] text-neutral-400 font-medium uppercase block">P (Sukar)</span>
+                            <span className="font-mono font-bold text-neutral-800 dark:text-neutral-200">
+                              {q.difficultyIndex.toFixed(2)}{" "}
+                              <span className={cn(
+                                "text-[10px] font-sans font-semibold",
+                                q.difficultyCategory === "Sedang" ? "text-emerald-600 dark:text-emerald-400" : (q.difficultyCategory === "Mudah" ? "text-sky-600 dark:text-sky-400" : "text-amber-600 dark:text-amber-400")
+                              )}>
+                                {q.difficultyCategory}
+                              </span>
+                            </span>
+                          </div>
+
+                          <div className="h-6 w-px bg-neutral-200 dark:bg-neutral-800" />
+
+                          <div className="text-left md:text-right text-xs">
+                            <span className="text-[10px] text-neutral-400 font-medium uppercase block">D (Beda)</span>
+                            <span className={cn(
+                              "font-mono font-bold",
+                              q.discriminationIndex >= 0.40 ? "text-emerald-600 dark:text-emerald-400" : (q.discriminationIndex >= 0.30 ? "text-sky-600 dark:text-sky-400" : (q.discriminationIndex >= 0.20 ? "text-amber-600 dark:text-amber-400" : "text-rose-600 dark:text-rose-400"))
+                            )}>
+                              {q.discriminationIndex >= 0 ? `+${q.discriminationIndex.toFixed(2)}` : q.discriminationIndex.toFixed(2)}
+                            </span>
+                          </div>
+
+                          <div className="h-6 w-px bg-neutral-200 dark:bg-neutral-800 hidden sm:block" />
+
+                          <div className="text-left md:text-right text-xs hidden sm:block">
+                            <span className="text-[10px] text-neutral-400 font-medium uppercase block">r_pb</span>
+                            <span className="font-mono font-bold text-neutral-700 dark:text-neutral-300">
+                              {q.pointBiserial >= 0 ? `+${q.pointBiserial.toFixed(2)}` : q.pointBiserial.toFixed(2)}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2">
+                          {/* Verdict badge */}
+                          <NeonBadge variant={getNeonVerdictVariant(verdictInfo.verdict)} size="sm">
+                            {verdictInfo.badgeLabel}
+                          </NeonBadge>
+
+                          <div className="text-neutral-400 hover:text-neutral-600 dark:hover:text-neutral-200 p-1 print:hidden shrink-0">
+                            {isExpanded ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
+                          </div>
+                        </div>
+                      </div>
                     </div>
 
-                    {q.statementsAnalysis && q.statementsAnalysis.length > 0 ? (
-                      <div className="overflow-x-auto rounded-lg border border-neutral-200 dark:border-neutral-800 -mx-1 sm:mx-0">
-                        <table className="w-full text-xs text-left min-w-[720px]">
-                          <thead className="bg-neutral-50/75 dark:bg-neutral-900/60 text-neutral-600 dark:text-neutral-400 font-semibold uppercase text-[11px] border-b border-neutral-200 dark:border-neutral-800">
-                            <tr>
-                              <th className="py-2.5 px-3 w-10 text-center whitespace-nowrap">No</th>
-                              <th className="py-2.5 px-3 min-w-[180px]">Teks Pernyataan</th>
-                              <th className="py-2.5 px-3 text-center whitespace-nowrap">Kunci</th>
-                              <th className="py-2.5 px-3 text-center whitespace-nowrap">Respon (Benar / Salah)</th>
-                              <th className="py-2.5 px-3 text-center whitespace-nowrap">Kel. Atas (Ba)</th>
-                              <th className="py-2.5 px-3 text-center whitespace-nowrap">Kel. Bawah (Bb)</th>
-                              <th className="py-2.5 px-3 text-center whitespace-nowrap">Kesukaran (P)</th>
-                              <th className="py-2.5 px-3 text-center whitespace-nowrap">Daya Beda (D)</th>
-                              <th className="py-2.5 px-3 text-center whitespace-nowrap">Status</th>
-                              <th className="py-2.5 px-3 min-w-[160px]">Catatan Evaluasi Pernyataan</th>
-                            </tr>
-                          </thead>
-                          <tbody className="divide-y divide-neutral-100 dark:divide-neutral-800/80 font-medium">
-                            {q.statementsAnalysis.map((st) => {
-                              let stVariant: "emerald" | "amber" | "rose" | "neutral" = "neutral";
-                              if (st.status === "Menyesatkan") stVariant = "rose";
-                              else if (st.status === "Terlalu Mudah" || st.status === "Terlalu Sukar") stVariant = "amber";
-                              else if (st.status === "Berfungsi Baik") stVariant = "emerald";
+                    {/* Konten Rinci Butir Soal */}
+                    <div className={cn("p-3.5 sm:p-5 border-t border-neutral-100 dark:border-neutral-800 space-y-3.5 sm:space-y-4 print:p-3 print:space-y-3 bg-white dark:bg-[#0f1115]", !isExpanded && "hidden print:block")}>
+                      {/* 1. Teks Stimulus & Soal */}
+                      <div className="space-y-3">
+                        {q.groupText && (
+                          <div className="p-3.5 bg-neutral-50/70 dark:bg-neutral-900/40 border border-neutral-200/80 dark:border-neutral-800 rounded-lg text-xs text-neutral-800 dark:text-neutral-200 leading-relaxed print:bg-slate-50 print:border-slate-300">
+                            <span className="font-bold block text-xs text-neutral-500 dark:text-neutral-400 uppercase tracking-wider mb-1">
+                              Materi Stimulus / Teks Wacana
+                            </span>
+                            <MathText content={q.groupText} />
+                          </div>
+                        )}
 
+                        <div className="text-sm text-neutral-800 dark:text-neutral-200 font-medium leading-relaxed">
+                          <MathText content={q.text} />
+                        </div>
+
+                        {/* Teks Opsi Jawaban (Print Only View) */}
+                        {q.choices && (
+                          <div className="hidden print:grid grid-cols-2 gap-1.5 text-[11px] pt-2">
+                            {Object.entries(q.choices).map(([key, ch]) => {
+                              const isCorr = ch.isCorrect || (q.answerKey && q.answerKey.toUpperCase().includes(key.toUpperCase()));
                               return (
-                                <tr key={st.id} className="hover:bg-neutral-50/60 dark:hover:bg-neutral-850/50">
-                                  <td className="py-2 px-3 text-center font-mono font-bold text-neutral-800 dark:text-neutral-200 whitespace-nowrap">
-                                    {st.index}
-                                  </td>
-                                  <td className="py-2 px-3 text-neutral-700 dark:text-neutral-300 min-w-[180px] max-w-sm">
-                                    <MathText content={st.text || "-"} />
-                                  </td>
-                                  <td className="py-2 px-3 text-center whitespace-nowrap">
-                                    <NeonBadge variant={st.correctAnswer === "benar" ? "emerald" : "rose"} size="xs">
-                                      {st.correctAnswer}
-                                    </NeonBadge>
-                                  </td>
-                                  <td className="py-2 px-3 text-center whitespace-nowrap">
-                                    <div className="flex items-center justify-center gap-1.5 font-semibold text-xs">
-                                      <span className="text-emerald-700 dark:text-emerald-400">{st.totalBenar} B <span className="text-[10px] text-neutral-400 font-normal">({st.totalBenarPercent}%)</span></span>
-                                      <span className="text-neutral-300 dark:text-neutral-700">/</span>
-                                      <span className="text-rose-600 dark:text-rose-400">{st.totalSalah} S <span className="text-[10px] text-neutral-400 font-normal">({st.totalSalahPercent}%)</span></span>
-                                    </div>
-                                    <div className="w-20 bg-rose-100 dark:bg-rose-950/40 h-1 rounded-full mx-auto mt-1 overflow-hidden flex">
-                                      <div
-                                        className="bg-emerald-500 h-full"
-                                        style={{ width: `${st.totalBenarPercent}%` }}
-                                      />
-                                    </div>
-                                  </td>
-                                  <td className="py-2 px-3 text-center font-semibold text-neutral-700 dark:text-neutral-300 whitespace-nowrap font-mono">
-                                    {st.upperBenar} <span className="text-[11px] text-neutral-400 font-normal">({st.upperBenarPercent}%)</span>
-                                  </td>
-                                  <td className="py-2 px-3 text-center font-semibold text-neutral-700 dark:text-neutral-300 whitespace-nowrap font-mono">
-                                    {st.lowerBenar} <span className="text-[11px] text-neutral-400 font-normal">({st.lowerBenarPercent}%)</span>
-                                  </td>
-                                  <td className="py-2 px-3 text-center font-mono font-bold text-neutral-800 dark:text-neutral-200 whitespace-nowrap">
-                                    {st.difficultyIndex.toFixed(2)}
-                                  </td>
-                                  <td className="py-2 px-3 text-center font-mono font-bold whitespace-nowrap">
-                                    <span className={cn(
-                                      st.discriminationIndex >= 0.30
-                                        ? "text-emerald-600 dark:text-emerald-400"
-                                        : st.discriminationIndex >= 0.20
-                                        ? "text-sky-600 dark:text-sky-400"
-                                        : st.discriminationIndex >= 0
-                                        ? "text-amber-600 dark:text-amber-400"
-                                        : "text-rose-600 dark:text-rose-400"
-                                    )}>
-                                      {st.discriminationIndex >= 0 ? `+${st.discriminationIndex.toFixed(2)}` : st.discriminationIndex.toFixed(2)}
-                                    </span>
-                                  </td>
-                                  <td className="py-2 px-3 text-center whitespace-nowrap">
-                                    <NeonBadge variant={stVariant} size="xs">
-                                      {st.status}
-                                    </NeonBadge>
-                                  </td>
-                                  <td className="py-2 px-3 text-neutral-600 dark:text-neutral-400 text-[11px] leading-snug min-w-[160px]">
-                                    {st.note}
-                                  </td>
-                                </tr>
+                                <div key={key} className={cn("p-2 rounded border text-left flex items-start gap-1.5", isCorr ? "border-slate-900 font-bold bg-slate-100" : "border-slate-200")}>
+                                  <span className="font-bold shrink-0">{key.toUpperCase()}.</span>
+                                  <div className="flex-1">
+                                    <MathText content={ch.text} />
+                                  </div>
+                                  {isCorr && <span className="ml-1 text-xs uppercase font-bold text-emerald-700 shrink-0">[Kunci]</span>}
+                                </div>
                               );
                             })}
-                          </tbody>
-                        </table>
-                      </div>
-                    ) : (
-                      <div className="p-4 bg-neutral-50 dark:bg-neutral-900/40 rounded-lg border border-neutral-200 dark:border-neutral-800 text-center text-xs text-neutral-500">
-                        Data analisis respon siswa untuk setiap butir pernyataan akan tampil saat siswa mulai mengerjakan ujian.
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-            </NeonCard>
-          );
-        })
-      )}
-    </div>
+                          </div>
+                        )}
 
-    {/* TANDA TANGAN PENGESAHAN LAPORAN (Print Only) */}
-    <div className="hidden print:grid grid-cols-2 gap-8 mt-12 pt-6 text-xs text-center print-card text-black">
-        <div>
-          <p className="text-slate-600">Mengetahui,</p>
-          <p className="font-bold text-slate-900 mt-0.5">Kepala Sekolah</p>
-          <div className="h-20" />
-          <p className="font-bold text-slate-900 underline underline-offset-4">( ................................................................ )</p>
-          <p className="text-xs text-slate-500 mt-0.5">NIP. ................................................................</p>
-        </div>
-        <div>
-          <p className="text-slate-600">
-            {new Date().toLocaleDateString("id-ID", { day: "numeric", month: "long", year: "numeric" })}
-          </p>
-          <p className="font-bold text-slate-900 mt-0.5">Guru Mata Pelajaran</p>
-          <div className="h-20" />
-          <p className="font-bold text-slate-900 underline underline-offset-4">
-            ( {examMeta.teacherName !== "-" ? examMeta.teacherName : "................................................................"} )
-          </p>
+                        {/* Teks Pernyataan Benar/Salah (Tampil Penuh di Layar & Cetak) */}
+                        {q.type === "benar_salah" && q.statements && q.statements.length > 0 && (
+                          <div className="mt-3 p-3.5 sm:p-4 bg-neutral-50/70 dark:bg-neutral-900/40 rounded-lg border border-neutral-200/80 dark:border-neutral-800 space-y-2.5 print:bg-white print:border-slate-300 print:p-2.5">
+                            <div className="flex items-center justify-between pb-2 border-b border-neutral-200/80 dark:border-neutral-800">
+                              <span className="text-xs font-bold text-neutral-700 dark:text-neutral-300 uppercase tracking-wider flex items-center gap-1.5">
+                                <CheckSquare className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                                Daftar Pernyataan &amp; Kunci Jawaban
+                              </span>
+                              <span className="text-[11px] text-neutral-400 font-mono">
+                                {q.statements.length} Pernyataan
+                              </span>
+                            </div>
+                            <div className="space-y-2 pt-0.5">
+                              {q.statements.map((st, sIdx) => {
+                                const isBenar = (st.answer || "benar").toLowerCase() === "benar";
+                                return (
+                                  <div
+                                    key={st.id || sIdx}
+                                    className="p-2.5 sm:p-3 rounded-lg border border-neutral-200/80 dark:border-neutral-800 bg-white dark:bg-neutral-900 flex items-start gap-2.5 sm:gap-3 shadow-2xs print:border-slate-300 print:p-2"
+                                  >
+                                    <span className="font-mono font-bold text-xs px-2 py-0.5 rounded bg-neutral-100 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300 shrink-0">
+                                      #{sIdx + 1}
+                                    </span>
+                                    <div className="flex-1 text-xs text-neutral-800 dark:text-neutral-200 font-medium leading-relaxed">
+                                      <MathText content={st.text} />
+                                    </div>
+                                    <NeonBadge variant={isBenar ? "emerald" : "rose"} size="xs">
+                                      {isBenar ? "BENAR" : "SALAH"}
+                                    </NeonBadge>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
+
+                        {q.imageUrl && (
+                          <div className="max-w-md pt-2">
+                            <SmartImage src={q.imageUrl} alt={`Gambar Soal ${q.index}`} className="rounded-lg border border-neutral-200 dark:border-neutral-800 max-h-64 object-contain" />
+                          </div>
+                        )}
+                      </div>
+
+                      {/* 2. RINGKASAN METRIK PSIKOMETRI BUTIR (CTT) */}
+                      <div className="bg-neutral-50/70 dark:bg-neutral-900/40 rounded-lg p-3 sm:p-3.5 border border-neutral-200/60 dark:border-neutral-800 grid grid-cols-2 md:grid-cols-4 gap-2.5 sm:gap-3 text-xs">
+                        {/* P */}
+                        <div className="space-y-0.5">
+                          <div className="flex items-center gap-1 text-neutral-500 dark:text-neutral-400">
+                            <span className="text-[11px] font-bold uppercase tracking-wider">Kesukaran (P)</span>
+                            <MetricInfoTooltip type="difficulty" side="bottom" />
+                          </div>
+                          <div className="flex items-baseline gap-1.5">
+                            <span className="text-sm font-mono font-bold text-neutral-900 dark:text-white">
+                              {q.difficultyIndex.toFixed(2)}
+                            </span>
+                            <span className={cn(
+                              "text-[11px] font-semibold",
+                              q.difficultyCategory === "Sedang" ? "text-emerald-600 dark:text-emerald-400" : (q.difficultyCategory === "Mudah" ? "text-sky-600 dark:text-sky-400" : "text-amber-600 dark:text-amber-400")
+                            )}>
+                              {q.difficultyCategory}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-neutral-500 dark:text-neutral-400">
+                            B/N: {q.totalCorrect}/{q.totalAnswered} Siswa ({Math.round(q.difficultyIndex * 100)}%)
+                          </p>
+                        </div>
+
+                        {/* D */}
+                        <div className="space-y-0.5">
+                          <div className="flex items-center gap-1 text-neutral-500 dark:text-neutral-400">
+                            <span className="text-[11px] font-bold uppercase tracking-wider">Daya Beda (D)</span>
+                            <MetricInfoTooltip type="discrimination" side="bottom" />
+                          </div>
+                          <div className="flex items-baseline gap-1.5">
+                            <span className={cn(
+                              "text-sm font-mono font-bold",
+                              q.discriminationIndex >= 0.40 ? "text-emerald-600 dark:text-emerald-400" : (q.discriminationIndex >= 0.30 ? "text-sky-600 dark:text-sky-400" : (q.discriminationIndex >= 0.20 ? "text-amber-600 dark:text-amber-400" : "text-rose-600 dark:text-rose-400"))
+                            )}>
+                              {q.discriminationIndex >= 0 ? `+${q.discriminationIndex.toFixed(2)}` : q.discriminationIndex.toFixed(2)}
+                            </span>
+                            <span className="text-[11px] font-semibold text-neutral-500 dark:text-neutral-400">
+                              {q.discriminationCategory}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-neutral-500 dark:text-neutral-400 truncate" title={`Ba: ${q.upperGroupCorrect}/${examMeta.upperCount} vs Bb: ${q.lowerGroupCorrect}/${examMeta.lowerCount}`}>
+                            Ba: {q.upperGroupCorrect} vs Bb: {q.lowerGroupCorrect} (Δ {q.upperGroupCorrect - q.lowerGroupCorrect})
+                          </p>
+                        </div>
+
+                        {/* r_pb */}
+                        <div className="space-y-0.5">
+                          <div className="flex items-center gap-1 text-neutral-500 dark:text-neutral-400">
+                            <span className="text-[11px] font-bold uppercase tracking-wider">Point-Biserial</span>
+                            <MetricInfoTooltip type="point_biserial" side="bottom" />
+                          </div>
+                          <div className="flex items-baseline gap-1.5">
+                            <span className="text-sm font-mono font-bold text-neutral-900 dark:text-white">
+                              {q.pointBiserial >= 0 ? `+${q.pointBiserial.toFixed(2)}` : q.pointBiserial.toFixed(2)}
+                            </span>
+                            <span className="text-[11px] font-semibold text-neutral-500 dark:text-neutral-400">
+                              {q.pointBiserialCategory}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-neutral-500 dark:text-neutral-400 truncate">
+                            Item-Total Pearson
+                          </p>
+                        </div>
+
+                        {/* DE */}
+                        <div className="space-y-0.5">
+                          <div className="flex items-center gap-1 text-neutral-500 dark:text-neutral-400">
+                            <span className="text-[11px] font-bold uppercase tracking-wider">Efektivitas Pengecoh</span>
+                            <MetricInfoTooltip type="distractor" side="bottom" />
+                          </div>
+                          <div className="flex items-baseline gap-1.5">
+                            <span className="text-sm font-mono font-bold text-neutral-900 dark:text-white">
+                              {q.distractorEfficiency}%
+                            </span>
+                            <span className="text-[11px] font-semibold text-neutral-500 dark:text-neutral-400">
+                              {q.effectiveDistractorCount}/{q.totalDistractorCount} Efektif
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-neutral-500 dark:text-neutral-400 truncate">
+                            Fo ≥ 5% &amp; nBB &gt; nBA
+                          </p>
+                        </div>
+                      </div>
+
+                      {/* 3. EVALUASI PSIKOMETRI & TINDAK LANJUT GURU (Consolidated) */}
+                      <div className="rounded-lg border border-neutral-200/80 dark:border-neutral-800 bg-white dark:bg-neutral-900/60 p-3.5 sm:p-4 space-y-3">
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pb-2.5 border-b border-neutral-100 dark:border-neutral-800">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            {verdictInfo.verdict === "Diterima" ? (
+                              <CheckCircle2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                            ) : verdictInfo.verdict === "Ditolak" ? (
+                              <XCircle className="h-4 w-4 text-rose-600 dark:text-rose-400 shrink-0" />
+                            ) : (
+                              <AlertTriangle className="h-4 w-4 text-amber-500 shrink-0" />
+                            )}
+
+                            <h4 className="text-xs font-bold text-neutral-900 dark:text-white">
+                              {verdictInfo.summaryTitle}
+                            </h4>
+
+                            {/* Anomaly flags tags */}
+                            {q.flags && q.flags.length > 0 ? (
+                              q.flags.map((flag, flIdx) => (
+                                <NeonBadge
+                                  key={flIdx}
+                                  variant={flag.includes("NEGATIF") || flag.includes("KUNCI") ? "rose" : "amber"}
+                                  size="xs"
+                                >
+                                  {flag}
+                                </NeonBadge>
+                              ))
+                            ) : (
+                              <NeonBadge variant="emerald" size="xs">
+                                Parameter Normal
+                              </NeonBadge>
+                            )}
+                          </div>
+
+                          {/* Primary Action Button: Revisi Pilihan AI */}
+                          {q.type !== "benar_salah" && q.choices && (
+                            <button
+                              type="button"
+                              onClick={() => handleOpenAIRevision(q)}
+                              className="inline-flex items-center justify-center gap-1.5 h-8 px-3 rounded-md text-xs font-medium bg-neutral-900 hover:bg-neutral-800 text-white dark:bg-neutral-100 dark:text-neutral-900 dark:hover:bg-neutral-200 cursor-pointer shrink-0 shadow-2xs transition-colors"
+                            >
+                              <Sparkles className="h-3.5 w-3.5 text-amber-500" />
+                              <span>Revisi Pilihan AI</span>
+                            </button>
+                          )}
+                        </div>
+
+                        {/* Body: Temuan & Tindak Lanjut */}
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                          {/* Temuan Analisis */}
+                          <div className="space-y-1.5 bg-neutral-50/70 dark:bg-neutral-900/40 p-3 rounded-md border border-neutral-100 dark:border-neutral-800/60">
+                            <span className="text-[10px] font-bold uppercase tracking-wider text-neutral-400 block">
+                              Temuan Analisis Psikometri:
+                            </span>
+                            <ul className="space-y-1 text-neutral-600 dark:text-neutral-300">
+                              {verdictInfo.findings.map((f, fIdx) => (
+                                <li key={fIdx} className="flex items-start gap-1.5 leading-relaxed text-[11px]">
+                                  <span className="w-1.5 h-1.5 rounded-full bg-neutral-400 mt-1.5 shrink-0" />
+                                  <span>{f}</span>
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+
+                          {/* Rekomendasi Guru */}
+                          <div className="space-y-1.5 bg-neutral-50/70 dark:bg-neutral-900/40 p-3 rounded-md border border-neutral-100 dark:border-neutral-800/60">
+                            <span className="text-[10px] font-bold uppercase tracking-wider text-neutral-400 block">
+                              Rekomendasi Tindak Lanjut:
+                            </span>
+                            <p className="text-[11px] text-neutral-700 dark:text-neutral-200 leading-relaxed font-medium">
+                              {verdictInfo.actionPlan}
+                            </p>
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* 4. TABEL DISTRIBUSI PENGECOH (PILIHAN GANDA & KOMPLEKS) (Screen Only) */}
+                      {q.type !== "benar_salah" && q.distractors && q.distractors.length > 0 && (
+                        <div className="space-y-2 pt-1 print:hidden">
+                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 sm:gap-2">
+                            <span className="text-xs font-semibold text-neutral-700 dark:text-neutral-300 uppercase tracking-wider flex items-center gap-1.5">
+                              <Layers className="h-3.5 w-3.5 text-neutral-400 shrink-0" />
+                              <span>
+                                {q.type === "pilihan_ganda_kompleks"
+                                  ? "Distribusi Pilihan & Evaluasi Pengecoh (Kompleks)"
+                                  : "Distribusi Pemilih & Evaluasi Pengecoh"}
+                              </span>
+                            </span>
+                            <span className="text-[11px] text-neutral-400 font-normal">
+                              Kriteria Efektif: Pemilih ≥ 5% &amp; Kelompok Bawah &gt; Kelompok Atas
+                            </span>
+                          </div>
+
+                          <div className="overflow-x-auto rounded-lg border border-neutral-200 dark:border-neutral-800 -mx-1 sm:mx-0">
+                            <table className="w-full text-xs text-left min-w-[620px]">
+                              <thead className="bg-neutral-50/75 dark:bg-neutral-900/60 text-neutral-600 dark:text-neutral-400 font-semibold uppercase text-[11px] border-b border-neutral-200 dark:border-neutral-800">
+                                <tr>
+                                  <th className="py-2.5 px-3 w-12 text-center whitespace-nowrap">Opsi</th>
+                                  <th className="py-2.5 px-3 min-w-[160px]">Teks Pilihan Jawaban</th>
+                                  <th className="py-2.5 px-3 text-center whitespace-nowrap">Total Pemilih</th>
+                                  <th className="py-2.5 px-3 text-center whitespace-nowrap">Kel. Atas (Ba)</th>
+                                  <th className="py-2.5 px-3 text-center whitespace-nowrap">Kel. Bawah (Bb)</th>
+                                  <th className="py-2.5 px-3 text-center whitespace-nowrap">Status</th>
+                                  <th className="py-2.5 px-3 min-w-[160px]">Catatan Evaluasi Pengecoh</th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-neutral-100 dark:divide-neutral-800/80 font-medium">
+                                {q.distractors.map((dis) => {
+                                  let statusVariant: "emerald" | "rose" | "neutral" = "neutral";
+                                  let statusLabel = dis.status;
+                                  if (dis.isCorrect) {
+                                    statusVariant = "emerald";
+                                    statusLabel = "Kunci";
+                                  } else if (dis.status === "Menyesatkan") {
+                                    statusVariant = "rose";
+                                  } else if (dis.effective) {
+                                    statusVariant = "emerald";
+                                    statusLabel = "Efektif";
+                                  } else {
+                                    statusVariant = "neutral";
+                                    statusLabel = "Tidak Efektif";
+                                  }
+
+                                  return (
+                                    <tr key={dis.key} className={cn("hover:bg-neutral-50/60 dark:hover:bg-neutral-850/50", dis.isCorrect && "bg-emerald-50/20 dark:bg-emerald-950/10")}>
+                                      <td className="py-2 px-3 text-center font-mono font-bold text-neutral-800 dark:text-neutral-200 whitespace-nowrap">
+                                        {dis.key}
+                                      </td>
+                                      <td className="py-2 px-3 text-neutral-700 dark:text-neutral-300 min-w-[160px] max-w-xs">
+                                        <MathText content={dis.text || "-"} />
+                                      </td>
+                                      <td className="py-2 px-3 text-center font-semibold whitespace-nowrap">
+                                        {dis.totalCount} <span className="text-[11px] text-neutral-400 font-normal">({dis.totalPercent}%)</span>
+                                        <div className="w-16 bg-neutral-100 dark:bg-neutral-800 h-1 rounded-full mx-auto mt-1 overflow-hidden">
+                                          <div
+                                            className={cn("h-full rounded-full", dis.isCorrect ? "bg-emerald-500" : (dis.status === "Menyesatkan" ? "bg-rose-500" : "bg-neutral-400"))}
+                                            style={{ width: `${Math.min(100, dis.totalPercent)}%` }}
+                                          />
+                                        </div>
+                                      </td>
+                                      <td className="py-2 px-3 text-center font-semibold text-neutral-700 dark:text-neutral-300 whitespace-nowrap font-mono">
+                                        {dis.upperCount} <span className="text-[11px] text-neutral-400 font-normal">({dis.upperPercent}%)</span>
+                                      </td>
+                                      <td className="py-2 px-3 text-center font-semibold text-neutral-700 dark:text-neutral-300 whitespace-nowrap font-mono">
+                                        {dis.lowerCount} <span className="text-[11px] text-neutral-400 font-normal">({dis.lowerPercent}%)</span>
+                                      </td>
+                                      <td className="py-2 px-3 text-center whitespace-nowrap">
+                                        <NeonBadge variant={statusVariant} size="xs">
+                                          {statusLabel}
+                                        </NeonBadge>
+                                      </td>
+                                      <td className="py-2 px-3 text-neutral-600 dark:text-neutral-400 text-[11px] leading-snug min-w-[160px]">
+                                        {dis.note}
+                                      </td>
+                                    </tr>
+                                  );
+                                })}
+                              </tbody>
+                            </table>
+                          </div>
+                        </div>
+                      )}
+
+                      {/* 5. TABEL DISTRIBUSI & ANALISIS PERNYATAAN (BENAR / SALAH) (Screen Only) */}
+                      {q.type === "benar_salah" && (
+                        <div className="space-y-2 pt-1 print:hidden">
+                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 sm:gap-2">
+                            <span className="text-xs font-semibold text-neutral-700 dark:text-neutral-300 uppercase tracking-wider flex items-center gap-1.5">
+                              <CheckSquare className="h-3.5 w-3.5 text-neutral-400 shrink-0" />
+                              <span>Distribusi Respon &amp; Analisis Pernyataan (Benar / Salah)</span>
+                            </span>
+                            <span className="text-[11px] text-neutral-400 font-normal">
+                              Kriteria Baik: Daya Beda D ≥ +0.20 &amp; Kesukaran (0.20 ≤ P ≤ 0.90)
+                            </span>
+                          </div>
+
+                          {q.statementsAnalysis && q.statementsAnalysis.length > 0 ? (
+                            <div className="overflow-x-auto rounded-lg border border-neutral-200 dark:border-neutral-800 -mx-1 sm:mx-0">
+                              <table className="w-full text-xs text-left min-w-[720px]">
+                                <thead className="bg-neutral-50/75 dark:bg-neutral-900/60 text-neutral-600 dark:text-neutral-400 font-semibold uppercase text-[11px] border-b border-neutral-200 dark:border-neutral-800">
+                                  <tr>
+                                    <th className="py-2.5 px-3 w-10 text-center whitespace-nowrap">No</th>
+                                    <th className="py-2.5 px-3 min-w-[180px]">Teks Pernyataan</th>
+                                    <th className="py-2.5 px-3 text-center whitespace-nowrap">Kunci</th>
+                                    <th className="py-2.5 px-3 text-center whitespace-nowrap">Respon (Benar / Salah)</th>
+                                    <th className="py-2.5 px-3 text-center whitespace-nowrap">Kel. Atas (Ba)</th>
+                                    <th className="py-2.5 px-3 text-center whitespace-nowrap">Kel. Bawah (Bb)</th>
+                                    <th className="py-2.5 px-3 text-center whitespace-nowrap">Kesukaran (P)</th>
+                                    <th className="py-2.5 px-3 text-center whitespace-nowrap">Daya Beda (D)</th>
+                                    <th className="py-2.5 px-3 text-center whitespace-nowrap">Status</th>
+                                    <th className="py-2.5 px-3 min-w-[160px]">Catatan Evaluasi Pernyataan</th>
+                                  </tr>
+                                </thead>
+                                <tbody className="divide-y divide-neutral-100 dark:divide-neutral-800/80 font-medium">
+                                  {q.statementsAnalysis.map((st) => {
+                                    let stVariant: "emerald" | "amber" | "rose" | "neutral" = "neutral";
+                                    if (st.status === "Menyesatkan") stVariant = "rose";
+                                    else if (st.status === "Terlalu Mudah" || st.status === "Terlalu Sukar") stVariant = "amber";
+                                    else if (st.status === "Berfungsi Baik") stVariant = "emerald";
+
+                                    return (
+                                      <tr key={st.id} className="hover:bg-neutral-50/60 dark:hover:bg-neutral-850/50">
+                                        <td className="py-2 px-3 text-center font-mono font-bold text-neutral-800 dark:text-neutral-200 whitespace-nowrap">
+                                          {st.index}
+                                        </td>
+                                        <td className="py-2 px-3 text-neutral-700 dark:text-neutral-300 min-w-[180px] max-w-sm">
+                                          <MathText content={st.text || "-"} />
+                                        </td>
+                                        <td className="py-2 px-3 text-center whitespace-nowrap">
+                                          <NeonBadge variant={st.correctAnswer === "benar" ? "emerald" : "rose"} size="xs">
+                                            {st.correctAnswer}
+                                          </NeonBadge>
+                                        </td>
+                                        <td className="py-2 px-3 text-center whitespace-nowrap">
+                                          <div className="flex items-center justify-center gap-1.5 font-semibold text-xs">
+                                            <span className="text-emerald-700 dark:text-emerald-400">{st.totalBenar} B <span className="text-[10px] text-neutral-400 font-normal">({st.totalBenarPercent}%)</span></span>
+                                            <span className="text-neutral-300 dark:text-neutral-700">/</span>
+                                            <span className="text-rose-600 dark:text-rose-400">{st.totalSalah} S <span className="text-[10px] text-neutral-400 font-normal">({st.totalSalahPercent}%)</span></span>
+                                          </div>
+                                          <div className="w-20 bg-rose-100 dark:bg-rose-950/40 h-1 rounded-full mx-auto mt-1 overflow-hidden flex">
+                                            <div
+                                              className="bg-emerald-500 h-full"
+                                              style={{ width: `${st.totalBenarPercent}%` }}
+                                            />
+                                          </div>
+                                        </td>
+                                        <td className="py-2 px-3 text-center font-semibold text-neutral-700 dark:text-neutral-300 whitespace-nowrap font-mono">
+                                          {st.upperBenar} <span className="text-[11px] text-neutral-400 font-normal">({st.upperBenarPercent}%)</span>
+                                        </td>
+                                        <td className="py-2 px-3 text-center font-semibold text-neutral-700 dark:text-neutral-300 whitespace-nowrap font-mono">
+                                          {st.lowerBenar} <span className="text-[11px] text-neutral-400 font-normal">({st.lowerBenarPercent}%)</span>
+                                        </td>
+                                        <td className="py-2 px-3 text-center font-mono font-bold text-neutral-800 dark:text-neutral-200 whitespace-nowrap">
+                                          {st.difficultyIndex.toFixed(2)}
+                                        </td>
+                                        <td className="py-2 px-3 text-center font-mono font-bold whitespace-nowrap">
+                                          <span className={cn(
+                                            st.discriminationIndex >= 0.30
+                                              ? "text-emerald-600 dark:text-emerald-400"
+                                              : st.discriminationIndex >= 0.20
+                                                ? "text-sky-600 dark:text-sky-400"
+                                                : st.discriminationIndex >= 0
+                                                  ? "text-amber-600 dark:text-amber-400"
+                                                  : "text-rose-600 dark:text-rose-400"
+                                          )}>
+                                            {st.discriminationIndex >= 0 ? `+${st.discriminationIndex.toFixed(2)}` : st.discriminationIndex.toFixed(2)}
+                                          </span>
+                                        </td>
+                                        <td className="py-2 px-3 text-center whitespace-nowrap">
+                                          <NeonBadge variant={stVariant} size="xs">
+                                            {st.status}
+                                          </NeonBadge>
+                                        </td>
+                                        <td className="py-2 px-3 text-neutral-600 dark:text-neutral-400 text-[11px] leading-snug min-w-[160px]">
+                                          {st.note}
+                                        </td>
+                                      </tr>
+                                    );
+                                  })}
+                                </tbody>
+                              </table>
+                            </div>
+                          ) : (
+                            <div className="p-4 bg-neutral-50 dark:bg-neutral-900/40 rounded-lg border border-neutral-200 dark:border-neutral-800 text-center text-xs text-neutral-500">
+                              Data analisis respon siswa untuk setiap butir pernyataan akan tampil saat siswa mulai mengerjakan ujian.
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  </NeonCard>
+                );
+              })
+            )}
+          </div>
+
+          {/* TANDA TANGAN PENGESAHAN LAPORAN (Print Only) */}
+          <div className="hidden print:grid grid-cols-2 gap-8 mt-12 pt-6 text-xs text-center print-card text-black">
+            <div>
+              <p className="text-slate-600">Mengetahui,</p>
+              <p className="font-bold text-slate-900 mt-0.5">Kepala Sekolah</p>
+              <div className="h-20" />
+              <p className="font-bold text-slate-900 underline underline-offset-4">( ................................................................ )</p>
+              <p className="text-xs text-slate-500 mt-0.5">NIP. ................................................................</p>
+            </div>
+            <div>
+              <p className="text-slate-600">
+                {new Date().toLocaleDateString("id-ID", { day: "numeric", month: "long", year: "numeric" })}
+              </p>
+              <p className="font-bold text-slate-900 mt-0.5">Guru Mata Pelajaran</p>
+              <div className="h-20" />
+              <p className="font-bold text-slate-900 underline underline-offset-4">
+                ( {examMeta.teacherName !== "-" ? examMeta.teacherName : "................................................................"} )
+              </p>
+            </div>
+          </div>
         </div>
       </div>
-    </div>
-  </div>
 
       {/* 7. MODAL PANDUAN & RUMUS PSIKOMETRI */}
       <Dialog open={showGuideModal} onOpenChange={setShowGuideModal}>

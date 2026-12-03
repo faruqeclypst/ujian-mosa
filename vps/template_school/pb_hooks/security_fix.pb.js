@@ -181,6 +181,51 @@ onRecordCreateRequest((e) => {
         } catch (x) {}
         return "";
     }
+    function normShort(raw, cs) {
+        if (raw === null || raw === undefined) return "";
+        const FM = { "½": "1/2", "⅓": "1/3", "⅔": "2/3", "¼": "1/4", "¾": "3/4", "⅕": "1/5", "⅖": "2/5", "⅗": "3/5", "⅘": "4/5", "⅙": "1/6", "⅚": "5/6", "⅛": "1/8", "⅜": "3/8", "⅝": "5/8", "⅞": "7/8" };
+        let s = String(raw).replace(/<[^>]*>/g, "").replace(/&nbsp;/gi, " ").replace(/&amp;/gi, "&").replace(/&lt;/gi, "<").replace(/&gt;/gi, ">").replace(/&quot;/gi, '"').replace(/&#39;|&apos;|&rsquo;|&lsquo;/gi, "'");
+        let out = "";
+        for (let i = 0; i < s.length; i++) out += (FM[s.charAt(i)] || s.charAt(i));
+        s = out.replace(/['’‘`ʼʻˈ′]/g, "").replace(/(\d)\s*\/\s*(\d)/g, "$1/$2").replace(/\s+/g, " ").trim().replace(/^[.,;:!?"“”„]+|[.,;:!?"“”„]+$/g, "").trim();
+        return cs ? s : s.toLowerCase();
+    }
+    function splitAlts(raw) {
+        if (Array.isArray(raw)) {
+            const out = [];
+            for (let i = 0; i < raw.length; i++) {
+                const sub = splitAlts(String(raw[i] || ""));
+                for (let j = 0; j < sub.length; j++) out.push(sub[j]);
+            }
+            return out;
+        }
+        const txt = String(raw || "").trim();
+        if (!txt) return [];
+        const parts = [];
+        let cur = "";
+        for (let i = 0; i < txt.length; i++) {
+            const ch = txt.charAt(i);
+            const pD = i > 0 && txt.charAt(i - 1) >= "0" && txt.charAt(i - 1) <= "9";
+            const nD = i + 1 < txt.length && txt.charAt(i + 1) >= "0" && txt.charAt(i + 1) <= "9";
+            if (ch === ";" || ch === "|" || (ch === "," && !(pD && nD))) {
+                if (cur.trim()) parts.push(cur.trim());
+                cur = "";
+            } else cur += ch;
+        }
+        if (cur.trim()) parts.push(cur.trim());
+        return parts;
+    }
+    function matchShort(givenRaw, expectedRaw, cs) {
+        const g = normShort(givenRaw, cs);
+        if (!g) return false;
+        const alts = splitAlts(expectedRaw);
+        if (typeof expectedRaw === "string" && expectedRaw.trim() && alts.indexOf(expectedRaw.trim()) === -1) alts.unshift(expectedRaw.trim());
+        for (let i = 0; i < alts.length; i++) {
+            const e = normShort(alts[i], cs);
+            if (e && g === e) return true;
+        }
+        return false;
+    }
     function doRecalc(ev) {
         const TYPE_MAP = {
             "multiple_choice": "pilihan_ganda", "pilihan_ganda": "pilihan_ganda",
@@ -234,9 +279,8 @@ onRecordCreateRequest((e) => {
                 if (studentAns === undefined || studentAns === null || studentAns === "") return;
                 const options = pj(q.get("options"), {});
                 if (t === "isian_singkat") {
-                    const expected = String(q.getString("answerKey") || q.getString("correctAnswer") || "").trim().toLowerCase();
-                    const given = String(studentAns).trim().toLowerCase();
-                    if (expected && given === expected) objectiveCorrect++;
+                    const expected = String(q.getString("answerKey") || q.getString("correctAnswer") || "");
+                    if (matchShort(studentAns, expected, false)) objectiveCorrect++;
                 } else if (t === "pilihan_ganda") {
                     const ck = Object.keys(options).find(k => String(k).toLowerCase() === String(studentAns).toLowerCase());
                     if (ck && options[ck] && options[ck].isCorrect === true) objectiveCorrect++;
@@ -329,16 +373,11 @@ onRecordCreateRequest((e) => {
                             const bl = blanks[bi] || {};
                             const bid = String(bl.id != null ? bl.id : "");
                             if (!bid) continue;
-                            let given = String(studentAns[bid] != null ? studentAns[bid] : "").trim();
+                            const givenRaw = studentAns[bid] != null ? studentAns[bid] : "";
                             const cs = bl.caseSensitive === true;
-                            if (!cs) given = given.toLowerCase();
-                            if (!given) continue;
+                            if (!normShort(givenRaw, cs)) continue;
                             const acc = Array.isArray(bl.answers) ? bl.answers : (bl.answers != null ? [bl.answers] : []);
-                            for (let ai = 0; ai < acc.length; ai++) {
-                                let exp = String(acc[ai] != null ? acc[ai] : "").trim();
-                                if (!cs) exp = exp.toLowerCase();
-                                if (exp && given === exp) { bCorr++; break; }
-                            }
+                            if (matchShort(givenRaw, acc, cs)) bCorr++;
                         }
                         objectiveCorrect += bCorr / blanks.length;
                     }
@@ -427,6 +466,51 @@ onRecordUpdateRequest((e) => {
         } catch (x) {}
         return "";
     }
+    function normShort(raw, cs) {
+        if (raw === null || raw === undefined) return "";
+        const FM = { "½": "1/2", "⅓": "1/3", "⅔": "2/3", "¼": "1/4", "¾": "3/4", "⅕": "1/5", "⅖": "2/5", "⅗": "3/5", "⅘": "4/5", "⅙": "1/6", "⅚": "5/6", "⅛": "1/8", "⅜": "3/8", "⅝": "5/8", "⅞": "7/8" };
+        let s = String(raw).replace(/<[^>]*>/g, "").replace(/&nbsp;/gi, " ").replace(/&amp;/gi, "&").replace(/&lt;/gi, "<").replace(/&gt;/gi, ">").replace(/&quot;/gi, '"').replace(/&#39;|&apos;|&rsquo;|&lsquo;/gi, "'");
+        let out = "";
+        for (let i = 0; i < s.length; i++) out += (FM[s.charAt(i)] || s.charAt(i));
+        s = out.replace(/['’‘`ʼʻˈ′]/g, "").replace(/(\d)\s*\/\s*(\d)/g, "$1/$2").replace(/\s+/g, " ").trim().replace(/^[.,;:!?"“”„]+|[.,;:!?"“”„]+$/g, "").trim();
+        return cs ? s : s.toLowerCase();
+    }
+    function splitAlts(raw) {
+        if (Array.isArray(raw)) {
+            const out = [];
+            for (let i = 0; i < raw.length; i++) {
+                const sub = splitAlts(String(raw[i] || ""));
+                for (let j = 0; j < sub.length; j++) out.push(sub[j]);
+            }
+            return out;
+        }
+        const txt = String(raw || "").trim();
+        if (!txt) return [];
+        const parts = [];
+        let cur = "";
+        for (let i = 0; i < txt.length; i++) {
+            const ch = txt.charAt(i);
+            const pD = i > 0 && txt.charAt(i - 1) >= "0" && txt.charAt(i - 1) <= "9";
+            const nD = i + 1 < txt.length && txt.charAt(i + 1) >= "0" && txt.charAt(i + 1) <= "9";
+            if (ch === ";" || ch === "|" || (ch === "," && !(pD && nD))) {
+                if (cur.trim()) parts.push(cur.trim());
+                cur = "";
+            } else cur += ch;
+        }
+        if (cur.trim()) parts.push(cur.trim());
+        return parts;
+    }
+    function matchShort(givenRaw, expectedRaw, cs) {
+        const g = normShort(givenRaw, cs);
+        if (!g) return false;
+        const alts = splitAlts(expectedRaw);
+        if (typeof expectedRaw === "string" && expectedRaw.trim() && alts.indexOf(expectedRaw.trim()) === -1) alts.unshift(expectedRaw.trim());
+        for (let i = 0; i < alts.length; i++) {
+            const e = normShort(alts[i], cs);
+            if (e && g === e) return true;
+        }
+        return false;
+    }
     function doRecalc(ev) {
         const TYPE_MAP = {
             "multiple_choice": "pilihan_ganda", "pilihan_ganda": "pilihan_ganda",
@@ -479,9 +563,8 @@ onRecordUpdateRequest((e) => {
                 if (studentAns === undefined || studentAns === null || studentAns === "") return;
                 const options = pj(q.get("options"), {});
                 if (t === "isian_singkat") {
-                    const expected = String(q.getString("answerKey") || q.getString("correctAnswer") || "").trim().toLowerCase();
-                    const given = String(studentAns).trim().toLowerCase();
-                    if (expected && given === expected) objectiveCorrect++;
+                    const expected = String(q.getString("answerKey") || q.getString("correctAnswer") || "");
+                    if (matchShort(studentAns, expected, false)) objectiveCorrect++;
                 } else if (t === "pilihan_ganda") {
                     if (options[studentAns] && options[studentAns].isCorrect === true) objectiveCorrect++;
                 } else if (t === "benar_salah") {
@@ -573,16 +656,11 @@ onRecordUpdateRequest((e) => {
                             const bl = blanks[bi] || {};
                             const bid = String(bl.id != null ? bl.id : "");
                             if (!bid) continue;
-                            let given = String(studentAns[bid] != null ? studentAns[bid] : "").trim();
+                            const givenRaw = studentAns[bid] != null ? studentAns[bid] : "";
                             const cs = bl.caseSensitive === true;
-                            if (!cs) given = given.toLowerCase();
-                            if (!given) continue;
+                            if (!normShort(givenRaw, cs)) continue;
                             const acc = Array.isArray(bl.answers) ? bl.answers : (bl.answers != null ? [bl.answers] : []);
-                            for (let ai = 0; ai < acc.length; ai++) {
-                                let exp = String(acc[ai] != null ? acc[ai] : "").trim();
-                                if (!cs) exp = exp.toLowerCase();
-                                if (exp && given === exp) { bCorr++; break; }
-                            }
+                            if (matchShort(givenRaw, acc, cs)) bCorr++;
                         }
                         objectiveCorrect += bCorr / blanks.length;
                     }

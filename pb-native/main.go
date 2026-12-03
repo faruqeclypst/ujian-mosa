@@ -1093,6 +1093,109 @@ func tryProgressFastPath(e *core.RecordRequestEvent) (bool, error) {
 
 var attemptScoreIDRe = regexp.MustCompile(`^[a-zA-Z0-9]+$`)
 
+var htmlTagRe = regexp.MustCompile(`<[^>]*>`)
+var multiSpaceRe = regexp.MustCompile(`\s+`)
+var slashSpaceRe = regexp.MustCompile(`(\d)\s*/\s*(\d)`)
+
+var shortTextReplacer = strings.NewReplacer(
+	"&nbsp;", " ",
+	"&amp;", "&",
+	"&lt;", "<",
+	"&gt;", ">",
+	"&quot;", "\"",
+	"&#39;", "'",
+	"&apos;", "'",
+	"&rsquo;", "'",
+	"&lsquo;", "'",
+	"½", "1/2",
+	"⅓", "1/3",
+	"⅔", "2/3",
+	"¼", "1/4",
+	"¾", "3/4",
+	"⅕", "1/5",
+	"⅖", "2/5",
+	"⅗", "3/5",
+	"⅘", "4/5",
+	"⅙", "1/6",
+	"⅚", "5/6",
+	"⅛", "1/8",
+	"⅜", "3/8",
+	"⅝", "5/8",
+	"⅞", "7/8",
+)
+
+var apostropheReplacer = strings.NewReplacer(
+	"'", "",
+	"’", "",
+	"‘", "",
+	"`", "",
+	"ʼ", "",
+	"ʻ", "",
+	"ˈ", "",
+	"′", "",
+)
+
+func normalizeShortTextNative(raw string, caseSensitive bool) string {
+	s := htmlTagRe.ReplaceAllString(raw, "")
+	s = shortTextReplacer.Replace(s)
+	s = apostropheReplacer.Replace(s)
+	s = slashSpaceRe.ReplaceAllString(s, "$1/$2")
+	s = slashSpaceRe.ReplaceAllString(s, "$1/$2")
+	s = multiSpaceRe.ReplaceAllString(s, " ")
+	s = strings.TrimSpace(s)
+	s = strings.Trim(s, ".,;:!?\"“”„")
+	s = strings.TrimSpace(s)
+	if !caseSensitive {
+		s = strings.ToLower(s)
+	}
+	return s
+}
+
+func splitAnswerAlternativesNative(raw string) []string {
+	text := strings.TrimSpace(raw)
+	if text == "" {
+		return nil
+	}
+	var parts []string
+	var buf strings.Builder
+	for i := 0; i < len(text); i++ {
+		ch := text[i]
+		isDelim := ch == ';' || ch == '|'
+		prevDigit := i > 0 && text[i-1] >= '0' && text[i-1] <= '9'
+		nextDigit := i+1 < len(text) && text[i+1] >= '0' && text[i+1] <= '9'
+		isCommaDelim := ch == ',' && !(prevDigit && nextDigit)
+		if isDelim || isCommaDelim {
+			tok := strings.TrimSpace(buf.String())
+			if tok != "" {
+				parts = append(parts, tok)
+			}
+			buf.Reset()
+		} else {
+			buf.WriteByte(ch)
+		}
+	}
+	if tail := strings.TrimSpace(buf.String()); tail != "" {
+		parts = append(parts, tail)
+	}
+	return parts
+}
+
+func matchesShortAnswerNative(givenRaw string, expectedRaw string, caseSensitive bool) bool {
+	given := normalizeShortTextNative(givenRaw, caseSensitive)
+	if given == "" {
+		return false
+	}
+	if whole := normalizeShortTextNative(expectedRaw, caseSensitive); whole != "" && given == whole {
+		return true
+	}
+	for _, alt := range splitAnswerAlternativesNative(expectedRaw) {
+		if exp := normalizeShortTextNative(alt, caseSensitive); exp != "" && given == exp {
+			return true
+		}
+	}
+	return false
+}
+
 var questionTypeMap = map[string]string{
 	"multiple_choice": "pilihan_ganda", "pilihan_ganda": "pilihan_ganda",
 	"complex_multiple_choice": "pilihan_ganda_kompleks", "complex_choice": "pilihan_ganda_kompleks",
@@ -1363,9 +1466,7 @@ func recalcAttemptScoreNative(e *core.RecordRequestEvent, answers map[string]any
 			if expected == "" {
 				expected = q.GetString("correctAnswer")
 			}
-			expected = strings.ToLower(strings.TrimSpace(expected))
-			given := strings.ToLower(strings.TrimSpace(jsString(studentAns)))
-			if expected != "" && given == expected {
+			if matchesShortAnswerNative(jsString(studentAns), expected, false) {
 				objectiveCorrect++
 			}
 
@@ -1539,12 +1640,9 @@ func recalcAttemptScoreNative(e *core.RecordRequestEvent, answers map[string]any
 					if bid == "" {
 						continue
 					}
-					given := strings.TrimSpace(ansString(ansMap, bid))
+					givenRaw := ansString(ansMap, bid)
 					cs := bl != nil && isCorrectBool(bl["caseSensitive"])
-					if !cs {
-						given = strings.ToLower(given)
-					}
-					if given == "" {
+					if normalizeShortTextNative(givenRaw, cs) == "" {
 						continue
 					}
 					var acc []any
@@ -1556,15 +1654,10 @@ func recalcAttemptScoreNative(e *core.RecordRequestEvent, answers map[string]any
 						}
 					}
 					for _, a := range acc {
-						exp := ""
-						if a != nil {
-							exp = jsString(a)
+						if a == nil {
+							continue
 						}
-						exp = strings.TrimSpace(exp)
-						if !cs {
-							exp = strings.ToLower(exp)
-						}
-						if exp != "" && given == exp {
+						if matchesShortAnswerNative(givenRaw, jsString(a), cs) {
 							bCorr++
 							break
 						}

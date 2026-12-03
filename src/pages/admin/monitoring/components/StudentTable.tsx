@@ -35,6 +35,8 @@ import { cn } from "../../../../lib/utils";
 import { MathText } from "../../../../components/ui/MathText";
 import { StudentTimer } from "./StudentTimer";
 import { getTargetQuestions, computeQuestionScore, getQuestionDetailInfo, stripHtmlTags } from "../utils/helpers";
+import { calculateAttemptTotals, parseOverrideScore } from "../../../../lib/gradingCore";
+import { getCheatMeta } from "../../../../lib/attemptMetrics";
 
 const parseAnswersObj = (ans: any): Record<string, any> => {
   if (!ans) return {};
@@ -49,7 +51,7 @@ const parseAnswersObj = (ans: any): Record<string, any> => {
   return typeof ans === "object" ? ans : {};
 };
 
-const parseOverridesObj = (ovr: any): Record<string, boolean> => {
+const parseOverridesObj = (ovr: any): Record<string, any> => {
   if (!ovr) return {};
   if (typeof ovr === "string") {
     try {
@@ -95,7 +97,8 @@ export interface StudentTableProps {
   handleUnlockStudent: (id: string) => void;
   handleResetSession: (attId: string, sisId: string) => void;
   handleResetCheatCount: (id: string) => void;
-  handleManualGrade: (studentId: string, qId: string, isCorrect: boolean) => void;
+  handleManualGrade: (studentId: string, qId: string, scoreOrFlag: boolean | number) => void;
+  handleBlankGrade?: (studentId: string, qId: string, blankId: string, isCorrect: boolean) => void;
   handleClearOverride: (studentId: string, qId: string) => void;
   handleAIGrade: (studentId: string, qId: string) => void;
   setEditAnswerDialog: (d: any) => void;
@@ -140,7 +143,7 @@ export const StudentTable: React.FC<StudentTableProps> = (props) => {
     openMenuId, setOpenMenuId, expandedstudent, setExpandedstudent,
     setPreviewImage, getAttemptScore, getLiveScore,
     handleForceSubmitStudent, handleOpenReopenDialog, handleUnlockStudent,
-    handleResetSession, handleResetCheatCount, handleManualGrade,
+    handleResetSession, handleResetCheatCount, handleManualGrade, handleBlankGrade,
     handleClearOverride, handleAIGrade, setEditAnswerDialog,
     detailAnswers, answersList,
     isLoading, examClasses, roomId, isLargeRoom, pb,
@@ -392,7 +395,7 @@ export const StudentTable: React.FC<StudentTableProps> = (props) => {
                     ? "Terkunci"
                     : isOngoing
                     ? (<><span className="hidden sm:inline">Mengerjakan</span><span className="sm:hidden">Aktif</span></>)
-                    : (attempt.status || "Aktif")}
+                    : (attempt.status || "-")}
                 </span>
               </span>
               <StudentTimer attempt={attempt} room={monitorRoom} />
@@ -487,20 +490,7 @@ export const StudentTable: React.FC<StudentTableProps> = (props) => {
             const sisAnswers = (attempt && detailAnswers[attempt.id]) || attempt?.answers || {};
             const targetQuestions = getTargetQuestions(monitorQuestions, sisAnswers, monitorRoom?.max_questions);
             const overrides = attempt.overrides || (sisAnswers as any)?.__overrides__ || {};
-
-            let essCorrect = 0, essTotal = 0;
-            targetQuestions.forEach((q: any) => {
-              const type = q.type || "pilihan_ganda";
-              if (type === "isian_singkat" || type === "uraian") {
-                essTotal++;
-                if (overrides[q.id]) essCorrect++;
-              }
-            });
-            const essGraded = Object.keys(overrides).filter(k => {
-              const q = targetQuestions.find((x: any) => x.id === k);
-              return q && (q.type === "uraian");
-            }).length;
-            const essScore = essTotal > 0 ? Math.round((essCorrect / essTotal) * 100) : 0;
+            const { essCorrect, essTotal, essGraded, essScore } = calculateAttemptTotals(targetQuestions, sisAnswers, overrides);
 
             if (essGraded < essTotal) {
               return (
@@ -597,9 +587,11 @@ export const StudentTable: React.FC<StudentTableProps> = (props) => {
             ).length
             : (attempt?.answeredCount ?? 0);
 
-          const cheatCount = attempt?.cheatCount || 0;
+          const cheatMeta = getCheatMeta(attempt, sisAnswers);
+          const cheatCount = cheatMeta.total;
           const activeQId = (sisAnswers as any)?.__activeQuestionId__ || (sisAnswers as any)?.__meta?.activeQuestionId;
-          const activeIdx = activeQId ? targetQuestions.findIndex((q: any) => q.id === activeQId) : -1;
+          const activeStudentIdx = activeQId ? targetQuestions.findIndex((q: any) => q.id === activeQId) : -1;
+          const activeBankIdx = activeQId ? monitorQuestions.findIndex((q: any) => q.id === activeQId) : -1;
 
           return (
             <div className="flex flex-col items-center justify-center gap-1 py-1">
@@ -614,10 +606,19 @@ export const StudentTable: React.FC<StudentTableProps> = (props) => {
                 {cheatCount > 0 ? (
                   <span
                     className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded text-[10px] font-mono font-bold bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/20"
-                    title={`${cheatCount} kali terdeteksi melanggar`}
+                    title={
+                      cheatMeta.unlockCount > 0
+                        ? `${cheatCount}x total pelanggaran (aktif: ${cheatMeta.active}x, dibuka ${cheatMeta.unlockCount}x)`
+                        : `${cheatCount} kali terdeteksi melanggar`
+                    }
                   >
                     <ShieldAlert className="h-3 w-3" />
                     <span>{cheatCount}x</span>
+                    {cheatMeta.unlockCount > 0 && (
+                      <span className="text-[9px] text-amber-600 dark:text-amber-400 ml-0.5">
+                        ({cheatMeta.unlockCount}u)
+                      </span>
+                    )}
                   </span>
                 ) : (
                   <span className="text-[10px] font-mono text-neutral-400 dark:text-neutral-500">
@@ -625,9 +626,19 @@ export const StudentTable: React.FC<StudentTableProps> = (props) => {
                   </span>
                 )}
 
-                {attempt?.status === "ongoing" && activeIdx !== -1 && (
-                  <span className="inline-flex items-center px-1.5 py-0.2 rounded text-[10px] font-mono font-medium bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/20">
-                    #{activeIdx + 1}
+                {attempt?.status === "ongoing" && (activeBankIdx !== -1 || activeStudentIdx !== -1) && (
+                  <span
+                    className="inline-flex items-center px-1.5 py-0.2 rounded text-[10px] font-mono font-medium bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/20"
+                    title={
+                      activeBankIdx !== -1 && activeStudentIdx !== -1 && activeBankIdx !== activeStudentIdx
+                        ? `Bank Soal #${activeBankIdx + 1} (di layar siswa nomor #${activeStudentIdx + 1})`
+                        : `Sedang mengerjakan soal #${activeBankIdx !== -1 ? activeBankIdx + 1 : activeStudentIdx + 1}`
+                    }
+                  >
+                    #{activeBankIdx !== -1 ? activeBankIdx + 1 : activeStudentIdx + 1}
+                    {activeBankIdx !== -1 && activeStudentIdx !== -1 && activeBankIdx !== activeStudentIdx && (
+                      <span className="ml-1 text-[9px] opacity-80">(Siswa #{activeStudentIdx + 1})</span>
+                    )}
                   </span>
                 )}
               </div>
@@ -708,12 +719,16 @@ export const StudentTable: React.FC<StudentTableProps> = (props) => {
                           >
                             <FileText className="h-3 w-3 text-indigo-500" /> Detail Penilaian
                           </button>
-                          {(attempt.cheatCount || 0) > 0 && (
+                          {(() => {
+                            const cm = getCheatMeta(attempt, detailAnswers[attempt.id] || answersList[student.id]);
+                            return (cm.active > 0 || attempt.status === "LOCKED");
+                          })() && (
                             <button
                               onClick={() => { handleResetCheatCount(attempt.id); setOpenMenuId(null); }}
                               className="w-full text-left px-2.5 py-1.5 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-xs text-amber-600 dark:text-amber-400 font-medium transition-colors flex items-center gap-2 cursor-pointer"
+                              title="Reset batas kunci aktif tanpa menghapus total riwayat pelanggaran"
                             >
-                              <RotateCcw className="h-3 w-3" /> Reset Pelanggaran
+                              <RotateCcw className="h-3 w-3" /> Reset Batas Cheat
                             </button>
                           )}
                           {attempt.status === "LOCKED" && (
@@ -780,7 +795,31 @@ export const StudentTable: React.FC<StudentTableProps> = (props) => {
     const overrides = parseOverridesObj(rawOverrides);
     const targetQuestions = getTargetQuestions(monitorQuestions, sisAnswers, monitorRoom?.max_questions);
 
-    if (!targetQuestions || targetQuestions.length === 0) {
+    // Map each question ID to its exact 1-based position on the student's screen,
+    // then sort display cards in strict Bank Soal order (monitorQuestions).
+    const rawStudentOrder = (sisAnswers as any)?.__order__ || (sisAnswers as any)?.__meta?.questionOrder;
+    const studentNoMap = new Map<string, number>();
+    if (Array.isArray(rawStudentOrder) && rawStudentOrder.length > 0) {
+      rawStudentOrder.forEach((qid: string, idx: number) => {
+        if (!studentNoMap.has(qid)) studentNoMap.set(qid, idx + 1);
+      });
+    }
+    targetQuestions.forEach((tq: any, idx: number) => {
+      if (!studentNoMap.has(tq.id)) studentNoMap.set(tq.id, idx + 1);
+    });
+
+    const bankIndexMap = new Map<string, number>();
+    monitorQuestions.forEach((mq: any, idx: number) => {
+      bankIndexMap.set(mq.id, idx);
+    });
+
+    const displayQuestions = [...targetQuestions].sort((a: any, b: any) => {
+      const idxA = bankIndexMap.get(a.id) ?? Number.MAX_SAFE_INTEGER;
+      const idxB = bankIndexMap.get(b.id) ?? Number.MAX_SAFE_INTEGER;
+      return idxA - idxB;
+    });
+
+    if (displayQuestions.length === 0) {
       return (
         <div className="p-6 text-center text-xs text-neutral-500 dark:text-neutral-400 bg-neutral-50/60 dark:bg-[#070809]">
           Belum ada butir soal yang dimuat untuk ruang ujian ini.
@@ -799,20 +838,22 @@ export const StudentTable: React.FC<StudentTableProps> = (props) => {
             </span>
             {Number(monitorRoom?.max_questions) > 0 && Number(monitorRoom?.max_questions) < monitorQuestions.length ? (
               <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-neutral-100 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300 border border-neutral-200 dark:border-neutral-700">
-                {targetQuestions.length} Soal Acak (dari {monitorQuestions.length} Bank)
+                {displayQuestions.length} dari {monitorQuestions.length} Soal (Urut Bank Soal)
               </span>
             ) : monitorRoom?.randomize_questions !== false ? (
               <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-neutral-100 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300 border border-neutral-200 dark:border-neutral-700">
-                Total {targetQuestions.length} Soal (Acak)
+                Total {displayQuestions.length} Soal (Urut Bank Soal • Siswa Acak)
               </span>
             ) : (
               <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-neutral-100 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300 border border-neutral-200 dark:border-neutral-700">
-                Total {targetQuestions.length} Soal (Urut)
+                Total {displayQuestions.length} Soal (Urut Bank Soal)
               </span>
             )}
           </div>
           <div className="flex items-center gap-3 text-[10px] font-mono font-medium text-neutral-500 dark:text-neutral-400 flex-wrap">
-            <span className="flex items-center gap-1.5"><span className="h-1.5 w-1.5 rounded-full bg-blue-500 animate-pulse" /> Aktif</span>
+            {attempt?.status === "ongoing" && (
+              <span className="flex items-center gap-1.5"><span className="h-1.5 w-1.5 rounded-full bg-blue-500 animate-pulse" /> Aktif</span>
+            )}
             <span className="flex items-center gap-1.5"><span className="h-1.5 w-1.5 rounded-full bg-emerald-500" /> Benar (100%)</span>
             <span className="flex items-center gap-1.5"><span className="h-1.5 w-1.5 rounded-full bg-amber-500" /> Parsial</span>
             <span className="flex items-center gap-1.5"><span className="h-1.5 w-1.5 rounded-full bg-rose-500" /> Salah</span>
@@ -826,15 +867,18 @@ export const StudentTable: React.FC<StudentTableProps> = (props) => {
             gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, 300px), 1fr))"
           }}
         >
-          {targetQuestions.map((q, qIdx) => {
+          {displayQuestions.map((q, qIdx) => {
             const ans = sisAnswers[q.id];
             const overrides = attempt?.overrides || (sisAnswers as any)?.__overrides__ || {};
             const detail = getQuestionDetailInfo(q, ans, overrides);
             const { status, score: qScore, badgeLabel, breakdown } = detail;
-            const bankIdx = monitorQuestions.findIndex((mq: any) => mq.id === q.id);
-            const bankNo = bankIdx !== -1 ? bankIdx + 1 : "-";
-            const activeQId = (sisAnswers as any)?.__activeQuestionId__ || (sisAnswers as any)?.__meta?.activeQuestionId;
-            const isActive = activeQId === q.id;
+            const bankIdx = bankIndexMap.get(q.id);
+            const bankNo = bankIdx !== undefined ? bankIdx + 1 : "-";
+            const studentNo = studentNoMap.get(q.id) ?? "-";
+            const activeQId = attempt?.status === "ongoing"
+              ? ((sisAnswers as any)?.__activeQuestionId__ || (sisAnswers as any)?.__meta?.activeQuestionId)
+              : undefined;
+            const isActive = Boolean(activeQId && activeQId === q.id);
 
             const cardBorder = isActive
               ? "border-blue-500 ring-1 ring-blue-500/40 bg-white dark:bg-[#0c0d0e]"
@@ -850,19 +894,30 @@ export const StudentTable: React.FC<StudentTableProps> = (props) => {
               <div
                 key={q.id}
                 className={cn(
-                  "p-3 rounded-lg border transition-all flex flex-col gap-2 relative min-w-0 shadow-2xs",
+                  "p-3 rounded-lg border transition-colors flex flex-col gap-2 relative min-w-0 shadow-2xs",
                   cardBorder
                 )}
               >
                 {/* Header Card Soal */}
                 <div className="flex items-center justify-between gap-1">
                   <div className="flex items-center gap-1.5 flex-wrap">
-                    <span className="px-1.5 py-0.5 rounded text-[10px] font-mono font-bold bg-neutral-100 text-neutral-700 dark:bg-neutral-800 dark:text-neutral-300">
-                      #{qIdx + 1}
+                    <span
+                      className="px-1.5 py-0.5 rounded text-[10px] font-mono font-bold bg-neutral-100 text-neutral-800 dark:bg-neutral-800 dark:text-neutral-200 border border-neutral-200 dark:border-neutral-700"
+                      title={`Nomor urut Bank Soal: #${bankNo}`}
+                    >
+                      #{bankNo !== "-" ? bankNo : qIdx + 1}
                     </span>
-                    {monitorQuestions.length !== targetQuestions.length && (
-                      <span className="text-[9px] font-mono text-neutral-400 dark:text-neutral-500">
-                        (Bank #{bankNo})
+                    {studentNo !== "-" && (
+                      <span
+                        className={cn(
+                          "px-1.5 py-0.5 rounded text-[10px] font-mono font-medium border",
+                          studentNo !== bankNo
+                            ? "bg-sky-50 text-sky-700 border-sky-200 dark:bg-sky-950/40 dark:text-sky-300 dark:border-sky-800/60"
+                            : "bg-neutral-100 text-neutral-600 border-neutral-200 dark:bg-neutral-800 dark:text-neutral-300 dark:border-neutral-700"
+                        )}
+                        title={`Nomor soal ini di layar siswa: #${studentNo}`}
+                      >
+                        Siswa #{studentNo}
                       </span>
                     )}
                   </div>
@@ -962,8 +1017,58 @@ export const StudentTable: React.FC<StudentTableProps> = (props) => {
                   </div>
 
                   {/* Jawaban Value */}
-                  <div className="font-mono text-xs font-semibold text-neutral-800 dark:text-neutral-200 break-words whitespace-pre-wrap leading-relaxed max-h-24 overflow-y-auto">
+                  <div className="font-mono text-xs font-semibold text-neutral-800 dark:text-neutral-200 break-words whitespace-pre-wrap leading-relaxed max-h-36 overflow-y-auto">
                     {(() => {
+                      if (breakdown?.type === "isian_rumpang" && Array.isArray(breakdown.items)) {
+                        return (
+                          <div className="space-y-1">
+                            {breakdown.items.map((item: any) => (
+                              <div key={item.id} className="flex items-center justify-between gap-1.5 text-[11px] font-sans border-b border-neutral-200/70 dark:border-neutral-800 pb-0.5 last:border-0 last:pb-0">
+                                <div className="min-w-0 flex-1 truncate">
+                                  <span className="font-mono text-neutral-500 mr-1">[{item.num}]</span>
+                                  <span className="font-semibold text-neutral-900 dark:text-neutral-100">{item.userVal}</span>
+                                </div>
+                                <div className="flex items-center gap-1 shrink-0">
+                                  {(role === "admin" || (role === "teacher" && teacherFullAccess)) && handleBlankGrade ? (
+                                    <>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleBlankGrade(student.id, q.id, item.id, true)}
+                                        className={cn(
+                                          "h-5 w-5 rounded border flex items-center justify-center cursor-pointer",
+                                          item.isMatch
+                                            ? "bg-emerald-600 border-emerald-600 text-white"
+                                            : "border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-900 text-neutral-400 hover:text-emerald-600"
+                                        )}
+                                        title={`Tandai rumpang [${item.num}] benar`}
+                                      >
+                                        <Check className="h-2.5 w-2.5" />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleBlankGrade(student.id, q.id, item.id, false)}
+                                        className={cn(
+                                          "h-5 w-5 rounded border flex items-center justify-center cursor-pointer",
+                                          !item.isMatch
+                                            ? "bg-rose-600 border-rose-600 text-white"
+                                            : "border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-900 text-neutral-400 hover:text-rose-600"
+                                        )}
+                                        title={`Tandai rumpang [${item.num}] salah`}
+                                      >
+                                        <X className="h-2.5 w-2.5" />
+                                      </button>
+                                    </>
+                                  ) : (
+                                    <span className={item.isMatch ? "text-emerald-600" : "text-rose-600"}>
+                                      {item.isMatch ? "✓" : "✗"}
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        );
+                      }
                       if (status === "empty") {
                         return <span className="text-[10px] text-neutral-400 italic">(Belum dijawab)</span>;
                       }
@@ -996,7 +1101,7 @@ export const StudentTable: React.FC<StudentTableProps> = (props) => {
 
                     {(role === "admin" || (role === "teacher" && teacherFullAccess)) && (
                       <div className="flex items-center gap-1">
-                        {q.type === "uraian" && (
+                        {(q.type === "uraian" || q.type === "isian_singkat" || q.type === "isian_rumpang") && (
                           <button
                             type="button"
                             onClick={() => handleAIGrade(student.id, q.id)}
@@ -1024,42 +1129,50 @@ export const StudentTable: React.FC<StudentTableProps> = (props) => {
                             <Pencil className="h-3 w-3" />
                           </button>
                         )}
-                        <button
-                          type="button"
-                          onClick={() => handleManualGrade(student.id, q.id, true)}
-                          className={cn(
-                            "h-6 w-6 rounded border flex items-center justify-center transition-colors cursor-pointer",
-                            overrides[q.id] === true
-                              ? "bg-emerald-600 border-emerald-600 text-white"
-                              : "border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 text-emerald-600 hover:bg-emerald-50 dark:hover:bg-neutral-800"
-                          )}
-                          title="Tandai Benar"
-                        >
-                          <Check className="h-3 w-3" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleManualGrade(student.id, q.id, false)}
-                          className={cn(
-                            "h-6 w-6 rounded border flex items-center justify-center transition-colors cursor-pointer",
-                            overrides[q.id] === false
-                              ? "bg-rose-600 border-rose-600 text-white"
-                              : "border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 text-rose-600 hover:bg-rose-50 dark:hover:bg-neutral-800"
-                          )}
-                          title="Tandai Salah"
-                        >
-                          <X className="h-3 w-3" />
-                        </button>
-                        {overrides[q.id] !== undefined && (
-                          <button
-                            type="button"
-                            onClick={() => handleClearOverride(student.id, q.id)}
-                            className="h-6 w-6 rounded border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 text-neutral-500 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer flex items-center justify-center"
-                            title="Netralkan Override"
-                          >
-                            <RotateCcw className="h-3 w-3" />
-                          </button>
-                        )}
+                        {(() => {
+                          const ovrNum = parseOverrideScore(overrides[q.id]);
+                          const hasBlanksOvr = Boolean(overrides[`${q.id}__blanks`] && Object.keys(overrides[`${q.id}__blanks`]).length > 0);
+                          return (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => handleManualGrade(student.id, q.id, true)}
+                                className={cn(
+                                  "h-6 w-6 rounded border flex items-center justify-center transition-colors cursor-pointer",
+                                  ovrNum !== null && ovrNum >= 1
+                                    ? "bg-emerald-600 border-emerald-600 text-white"
+                                    : "border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 text-emerald-600 hover:bg-emerald-50 dark:hover:bg-neutral-800"
+                                )}
+                                title="Tandai Benar"
+                              >
+                                <Check className="h-3 w-3" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleManualGrade(student.id, q.id, false)}
+                                className={cn(
+                                  "h-6 w-6 rounded border flex items-center justify-center transition-colors cursor-pointer",
+                                  ovrNum !== null && ovrNum === 0
+                                    ? "bg-rose-600 border-rose-600 text-white"
+                                    : "border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 text-rose-600 hover:bg-rose-50 dark:hover:bg-neutral-800"
+                                )}
+                                title="Tandai Salah"
+                              >
+                                <X className="h-3 w-3" />
+                              </button>
+                              {(ovrNum !== null || hasBlanksOvr) && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleClearOverride(student.id, q.id)}
+                                  className="h-6 w-6 rounded border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 text-neutral-500 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer flex items-center justify-center"
+                                  title="Netralkan Override"
+                                >
+                                  <RotateCcw className="h-3 w-3" />
+                                </button>
+                              )}
+                            </>
+                          );
+                        })()}
                       </div>
                     )}
                   </div>

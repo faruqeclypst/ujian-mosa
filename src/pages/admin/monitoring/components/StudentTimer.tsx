@@ -1,32 +1,63 @@
 import React, { useState, useEffect } from "react";
 import { Clock } from "lucide-react";
+import {
+  formatClockDuration,
+  getAttemptRemainingMs,
+  getAttemptUsedMs,
+  isAttemptFinishedStatus,
+} from "../../../../lib/attemptMetrics";
 
 interface StudentTimerProps {
   attempt: any;
   room: any;
+  mode?: "status" | "remaining";
 }
 
 // 🕒 Real-time Student Timer Component (Clean Neon Style)
-export const StudentTimer = ({ attempt, room }: StudentTimerProps) => {
+export const StudentTimer = ({ attempt, room, mode = "status" }: StudentTimerProps) => {
   const [timeLabel, setTimeLabel] = useState<string>("--:--");
 
   useEffect(() => {
-    if (!attempt || attempt.status !== "ongoing") {
-      if (attempt?.status === "finished") {
-        const start = new Date(attempt.startedAt || attempt.startTime || attempt.created).getTime();
-        const end = new Date(attempt.submittedAt || attempt.updated || Date.now()).getTime();
-        const diff = Math.max(0, end - start);
+    if (!attempt) {
+      setTimeLabel("--:--");
+      return;
+    }
 
-        const hrs = Math.floor(diff / (1000 * 60 * 60));
-        const mins = Math.floor((diff % (1000 * 60 * 60)) / (1000 * 60));
-        const secs = Math.floor((diff % (1000 * 60)) / 1000);
+    if (mode === "remaining") {
+      if (attempt.status === "ongoing" || attempt.status === "LOCKED") {
+        const updateRemaining = () => {
+          const rem = getAttemptRemainingMs(attempt, room, Date.now());
+          if (rem === null) {
+            setTimeLabel("--:--");
+          } else if (rem <= 0) {
+            setTimeLabel("00:00 (Habis)");
+          } else {
+            setTimeLabel(formatClockDuration(rem));
+          }
+        };
+        updateRemaining();
+        if (attempt.status === "ongoing") {
+          const timer = setInterval(updateRemaining, 1000);
+          return () => clearInterval(timer);
+        }
+        return;
+      }
 
-        const timeStr = hrs > 0
-          ? `${hrs}:${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`
-          : `${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
+      if (isAttemptFinishedStatus(attempt.status)) {
+        const rem = getAttemptRemainingMs(attempt, room, Date.now());
+        setTimeLabel(rem === null ? "--:--" : formatClockDuration(rem));
+        return;
+      }
 
-        setTimeLabel(timeStr);
-      } else if (attempt?.status === "LOCKED") {
+      setTimeLabel("--:--");
+      return;
+    }
+
+    if (attempt.status !== "ongoing") {
+      if (isAttemptFinishedStatus(attempt.status)) {
+        const usedMs = getAttemptUsedMs(attempt, room, Date.now());
+        setTimeLabel(usedMs === null ? "--:--" : formatClockDuration(usedMs));
+      } else if (attempt.status === "LOCKED") {
         setTimeLabel("Terkunci");
       } else {
         setTimeLabel("--:--");
@@ -35,33 +66,22 @@ export const StudentTimer = ({ attempt, room }: StudentTimerProps) => {
     }
 
     const calculateTime = () => {
-      const start = new Date(attempt.startedAt || attempt.startTime || attempt.created).getTime();
-      const durationMs = (room?.duration || 0) * 60 * 1000;
-      const endByDuration = start + durationMs;
-
-      const now = Date.now();
-      const diff = endByDuration - now;
-
-      if (diff <= 0) {
+      const rem = getAttemptRemainingMs(attempt, room, Date.now());
+      if (rem === null) {
+        setTimeLabel("--:--");
+        return;
+      }
+      if (rem <= 0) {
         setTimeLabel("Habis");
         return;
       }
-
-      const hours = Math.floor(diff / (1000 * 60 * 60));
-      const mins = Math.floor((diff % (1000 * 60 * 60)) / (1000 * 60));
-      const secs = Math.floor((diff % (1000 * 60)) / 1000);
-
-      if (hours > 0) {
-        setTimeLabel(`${hours}:${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`);
-      } else {
-        setTimeLabel(`${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`);
-      }
+      setTimeLabel(formatClockDuration(rem));
     };
 
     calculateTime();
     const timer = setInterval(calculateTime, 1000);
     return () => clearInterval(timer);
-  }, [attempt, room]);
+  }, [attempt, room, mode]);
 
   if (!attempt || attempt.status === "OFFLINE") return null;
 
