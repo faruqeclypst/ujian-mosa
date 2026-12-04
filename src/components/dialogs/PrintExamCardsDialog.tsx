@@ -13,10 +13,7 @@ import {
   X,
   LayoutGrid,
   Layers,
-  Users,
-  CheckCircle2,
   Calendar,
-  Building,
   KeyRound,
   Check,
   Loader2,
@@ -42,6 +39,7 @@ const CARD_SETTINGS_KEYS = {
   leftLogo: "examku:card-settings:left-logo",
   signerName: "examku:card-settings:signer-name",
   signerNip: "examku:card-settings:signer-nip",
+  signerSignature: "examku:card-settings:signer-signature",
 } as const;
 
 function readCardSetting(key: string): string {
@@ -164,6 +162,9 @@ export const PrintExamCardsDialog = ({
   const [signerRole, setSignerRole] = useState<"Kepala Sekolah" | "Ketua Panitia" | "Proktor">("Kepala Sekolah");
   const [signerName, setSignerName] = useState(() => readCardSetting(CARD_SETTINGS_KEYS.signerName));
   const [signerNip, setSignerNip] = useState(() => readCardSetting(CARD_SETTINGS_KEYS.signerNip));
+  const [signerSignatureUrl, setSignerSignatureUrl] = useState<string>(() => readCardSetting(CARD_SETTINGS_KEYS.signerSignature));
+  const [showSignerSignature, setShowSignerSignature] = useState<boolean>(true);
+  const [signatureUploadError, setSignatureUploadError] = useState<string | null>(null);
 
   const [showRoomSession, setShowRoomSession] = useState(false);
   const [defaultRoom, setDefaultRoom] = useState("");
@@ -178,10 +179,11 @@ export const PrintExamCardsDialog = ({
   const [schoolLogoFailed, setSchoolLogoFailed] = useState(false);
   const [resolvedSchoolLogoUrl, setResolvedSchoolLogoUrl] = useState<string>("");
 
-  // Simpan logo kiri + nama & NIP pejabat ke browser setiap berubah
+  // Simpan logo kiri + nama, NIP, & gambar TTD pejabat ke browser setiap berubah
   useEffect(() => { writeCardSetting(CARD_SETTINGS_KEYS.leftLogo, customLeftLogoUrl); }, [customLeftLogoUrl]);
   useEffect(() => { writeCardSetting(CARD_SETTINGS_KEYS.signerName, signerName); }, [signerName]);
   useEffect(() => { writeCardSetting(CARD_SETTINGS_KEYS.signerNip, signerNip); }, [signerNip]);
+  useEffect(() => { writeCardSetting(CARD_SETTINGS_KEYS.signerSignature, signerSignatureUrl); }, [signerSignatureUrl]);
   const [showRegenConfirm, setShowRegenConfirm] = useState(false);
 
   // Logo sekolah untuk kartu diambil dari record settings tenant — sumber
@@ -227,6 +229,7 @@ export const PrintExamCardsDialog = ({
 
   const leftFileInputRef = useRef<HTMLInputElement>(null);
   const rightFileInputRef = useRef<HTMLInputElement>(null);
+  const signerSignatureInputRef = useRef<HTMLInputElement>(null);
 
   // QR Codes Map
   const [qrCodes, setQrCodes] = useState<Record<string, string>>({});
@@ -452,6 +455,68 @@ export const PrintExamCardsDialog = ({
     };
     reader.readAsDataURL(file);
     e.target.value = "";
+  };
+
+  // Handler Upload Gambar TTD Pejabat (temporary di localStorage browser)
+  const handleSignerSignatureUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    if (!file.type.startsWith("image/")) {
+      setSignatureUploadError("Berkas harus berupa gambar (PNG, JPG, WebP, atau SVG).");
+      return;
+    }
+    setSignatureUploadError(null);
+
+    const reader = new FileReader();
+    reader.onerror = () => {
+      setSignatureUploadError("Gagal membaca file gambar tanda tangan.");
+    };
+    reader.onload = (re) => {
+      const rawDataUrl = typeof re.target?.result === "string" ? re.target.result : "";
+      if (!rawDataUrl) {
+        setSignatureUploadError("Data gambar tidak valid.");
+        return;
+      }
+
+      // SVG atau gambar ringkas langsung dipakai; gambar besar diperkecil ke PNG transparan agar aman di localStorage
+      if (file.type === "image/svg+xml" || rawDataUrl.length <= 160_000) {
+        setSignerSignatureUrl(rawDataUrl);
+        setShowSignerSignature(true);
+        return;
+      }
+
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const maxW = 480;
+          const maxH = 200;
+          const ratio = Math.min(maxW / img.width, maxH / img.height, 1);
+          const w = Math.max(1, Math.round(img.width * ratio));
+          const h = Math.max(1, Math.round(img.height * ratio));
+          const canvas = document.createElement("canvas");
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext("2d");
+          if (ctx) {
+            ctx.drawImage(img, 0, 0, w, h);
+            const compressed = canvas.toDataURL("image/png");
+            setSignerSignatureUrl(compressed);
+            setShowSignerSignature(true);
+            return;
+          }
+        } catch {
+          // Fallback ke data URL asli bila canvas tidak tersedia
+        }
+        setSignerSignatureUrl(rawDataUrl);
+        setShowSignerSignature(true);
+      };
+      img.onerror = () => {
+        setSignatureUploadError("Gambar tanda tangan gagal diproses.");
+      };
+      img.src = rawDataUrl;
+    };
+    reader.readAsDataURL(file);
   };
 
   // Format Tanggal Lahir
@@ -1186,7 +1251,34 @@ export const PrintExamCardsDialog = ({
             <div style={{ fontSize: is8Cards ? "6px" : "7px", fontWeight: 800, color: "#000000", marginTop: "1px" }}>
               {signerRole},
             </div>
-            <div style={{ height: is8Cards ? "9px" : "18px" }} />
+            {signerSignatureUrl && showSignerSignature ? (
+              <div
+                style={{
+                  height: is8Cards ? "16px" : "24px",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  margin: "1px 0",
+                  overflow: "visible",
+                }}
+              >
+                <img
+                  src={signerSignatureUrl}
+                  alt="Tanda Tangan"
+                  style={{
+                    maxHeight: is8Cards ? "20px" : "28px",
+                    maxWidth: is8Cards ? "72px" : "92px",
+                    width: "auto",
+                    height: "auto",
+                    objectFit: "contain",
+                    display: "block",
+                    mixBlendMode: "multiply",
+                  }}
+                />
+              </div>
+            ) : (
+              <div style={{ height: is8Cards ? "9px" : "18px" }} />
+            )}
             <div style={{ fontSize: is8Cards ? "6px" : "7px", fontWeight: 800, textDecoration: "underline", color: "#000000" }}>
               {signerName || "( ........................................ )"}
             </div>
@@ -1810,6 +1902,93 @@ export const PrintExamCardsDialog = ({
                     onChange={(e) => setSignerNip(e.target.value)}
                     placeholder="NIP. 19..."
                     className="h-8 text-xs bg-white dark:bg-neutral-850 border border-neutral-200 dark:border-neutral-750 text-neutral-900 dark:text-neutral-100 rounded-md"
+                  />
+                </div>
+
+                {/* Upload Gambar TTD Pejabat (Cache Browser / Sementara) */}
+                <div className="border-t border-neutral-100 dark:border-neutral-800 pt-2.5 space-y-2">
+                  <div className="flex items-center gap-2.5">
+                    <div className="w-12 h-8 rounded-lg border border-neutral-200 dark:border-neutral-700 bg-white flex items-center justify-center overflow-hidden shrink-0">
+                      {signerSignatureUrl && showSignerSignature ? (
+                        <img
+                          src={signerSignatureUrl}
+                          alt="Pratinjau TTD"
+                          className="w-full h-full object-contain p-0.5"
+                        />
+                      ) : (
+                        <span className="text-[9px] font-bold text-neutral-400 uppercase tracking-wide">
+                          TTD
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <div className="text-[11px] font-bold text-neutral-800 dark:text-neutral-200">
+                        Gambar TTD (Sementara)
+                      </div>
+                      <div className="text-[10px] text-neutral-500 dark:text-neutral-400 truncate">
+                        {!signerSignatureUrl
+                          ? "Belum ada tanda tangan"
+                          : showSignerSignature
+                            ? "Tersimpan di cache browser"
+                            : "Disembunyikan sementara"}
+                      </div>
+                    </div>
+                    {signerSignatureUrl && (
+                      <button
+                        type="button"
+                        onClick={() => setShowSignerSignature(!showSignerSignature)}
+                        className={cn(
+                          "h-6 px-2.5 rounded-md text-[10px] font-semibold transition-colors cursor-pointer shrink-0",
+                          showSignerSignature
+                            ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30"
+                            : "bg-neutral-100 dark:bg-neutral-800 text-neutral-500 border border-neutral-200 dark:border-neutral-700"
+                        )}
+                      >
+                        {showSignerSignature ? "Aktif" : "Sembunyi"}
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <NeonButton
+                      type="button"
+                      variant="secondary"
+                      size="xs"
+                      onClick={() => signerSignatureInputRef.current?.click()}
+                      className="flex-1 text-[10px] h-7 gap-1"
+                    >
+                      <Upload className="w-3 h-3" />
+                      <span>{signerSignatureUrl ? "Ganti TTD" : "Unggah Gambar TTD"}</span>
+                    </NeonButton>
+                    {signerSignatureUrl && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSignerSignatureUrl("");
+                          setSignatureUploadError(null);
+                        }}
+                        className="text-[10px] text-rose-600 dark:text-rose-400 hover:underline cursor-pointer shrink-0"
+                      >
+                        Hapus TTD
+                      </button>
+                    )}
+                  </div>
+
+                  <p className="text-[10px] text-neutral-500 dark:text-neutral-400 leading-snug">
+                    Disimpan sementara di browser ini (PNG transparan disarankan).
+                  </p>
+                  {signatureUploadError && (
+                    <p className="text-[10px] font-medium text-rose-600 dark:text-rose-400">
+                      {signatureUploadError}
+                    </p>
+                  )}
+
+                  <input
+                    type="file"
+                    ref={signerSignatureInputRef}
+                    accept="image/*"
+                    onChange={handleSignerSignatureUpload}
+                    className="hidden"
                   />
                 </div>
               </div>

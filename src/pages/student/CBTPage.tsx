@@ -9,9 +9,11 @@ import {
   getActiveRoomFallbackKey,
   getCheatLeftModeKey,
   getCheatReloadSessionKey,
+  getSebTabSessionKey,
   detectNavigationType,
   getNavigationOriginMs,
   isRefreshDeparture,
+  isIosSafeExamBrowser,
   type CBTWarmupState,
 } from "../../lib/cbtWarmup";
 import { getCheatMeta } from "../../lib/attemptMetrics";
@@ -333,11 +335,18 @@ const ImageZoomOverlay = ({ src, onClose }: { src: string; onClose: () => void }
           className="max-w-[95vw] max-h-[95vh] object-contain rounded-2xl shadow-2xl border border-white/10 select-none"
           alt="Preview"
           draggable={false}
+          onContextMenu={(e) => e.preventDefault()}
+          onDragStart={(e) => e.preventDefault()}
+          onAuxClick={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+          }}
           style={{
             transform: `translate(${position.x}px, ${position.y}px) scale(${scale})`,
             transition: isDragging ? 'none' : 'transform 0.2s ease-out',
             userSelect: 'none',
             WebkitUserDrag: 'none',
+            WebkitTouchCallout: 'none',
           } as React.CSSProperties}
         />
       </div>
@@ -485,7 +494,11 @@ const CBTPage = () => {
   const [isSubmitModalOpen, setIsSubmitModalOpen] = useState(false);
   const [previewImage, setPreviewImage] = useState<string | null>(null);
   const [canFullscreen] = useState(() => !!document.documentElement.requestFullscreen);
-  const [isExamBrowser] = useState(() => /exambrowser|exambro/i.test(navigator.userAgent));
+  const [isExamBrowser] = useState(
+    () =>
+      /mosaexambro|exambrowser|exambro|safeexambrowser|\bseb\//i.test(navigator.userAgent) ||
+      Boolean(typeof window !== "undefined" && (window as any).SafeExamBrowser)
+  );
 
   const [isNavModalOpen, setIsNavModalOpen] = useState(false);
   const [isConfirmed, setIsConfirmed] = useState(false);
@@ -1841,8 +1854,25 @@ const CBTPage = () => {
   }, [loading, isExamOver, roomData, attempt]);
 
   useEffect(() => {
+    try {
+      window.dispatchEvent(new CustomEvent("app:examLockState", { detail: { locked: isLocked } }));
+    } catch {}
+    return () => {
+      try {
+        window.dispatchEvent(new CustomEvent("app:examLockState", { detail: { locked: false } }));
+      } catch {}
+    };
+  }, [isLocked]);
+
+  useEffect(() => {
     if (!attempt?.id || !isConfirmed || isLocked || isExamOver) return;
     const attId = attempt.id;
+    const isIosSeB = isIosSafeExamBrowser();
+    if (isIosSeB) {
+      try {
+        sessionStorage.setItem(getSebTabSessionKey(attId), "1");
+      } catch {}
+    }
 
     const cancelPenaltyCountdown = () => {
       if (cheatTimerRef.current) {
@@ -1880,8 +1910,8 @@ const CBTPage = () => {
         if (!existingTs) {
           localStorage.setItem(key, String(lastLeftTimeRef.current));
           localStorage.setItem(modeKey, mode);
-        } else if (mode === "unload" && now - existingTs <= 2000) {
-          // Blur/visibilitychange yang terjadi sesaat sebelum unload adalah bagian dari refresh halaman
+        } else if (mode === "unload" && (isIosSeB || now - existingTs <= 2000)) {
+          // Blur/visibilitychange sebelum unload adalah bagian dari refresh halaman
           localStorage.setItem(modeKey, "unload");
         }
       } catch {}
@@ -2057,6 +2087,13 @@ const CBTPage = () => {
         return;
       }
 
+      let hasSebTabMarker = false;
+      if (isIosSeB) {
+        try {
+          hasSebTabMarker = sessionStorage.getItem(getSebTabSessionKey(attId)) === "1";
+        } catch {}
+      }
+
       if (
         isRefreshDeparture({
           isInitialLoadCheck,
@@ -2065,6 +2102,8 @@ const CBTPage = () => {
           departureMs: departure.ts,
           mode: departure.mode,
           reloadAtMs: departure.reloadAt,
+          isIosSeB,
+          hasSebTabMarker,
         })
       ) {
         if (!isCheatWarningOpenRef.current) {
@@ -2133,6 +2172,15 @@ const CBTPage = () => {
 
     const handleCheatDetection = (e: Event) => {
       if (isKickedRef.current || isNavigatingOrReloadingRef.current) return;
+      // Khusus iPhone/iOS Safe Exam Browser:
+      // Membuka menu samping SEB, toolbar SEB, atau overlay sistem iOS di dalam SEB memicu event `blur`
+      // sementara `document.visibilityState` tetap "visible" (aplikasi SEB tidak ditinggalkan).
+      if (isIosSeB && e.type === "blur" && document.visibilityState !== "hidden") {
+        return;
+      }
+      if (isIosSeB && e.type === "focus" && document.visibilityState !== "hidden") {
+        cancelPenaltyCountdown();
+      }
       if (document.visibilityState === "hidden" || e.type === "blur" || e.type === "appWindowBlur") {
         void handleDeparture(false);
       } else {
@@ -2165,8 +2213,9 @@ const CBTPage = () => {
       }
     });
 
-    const handleBeforeUnload = () => {
-      if (!isExplicitTerminalExitRef.current && !isSubmittingRef.current) {
+    const handleBeforeUnload = (e?: Event) => {
+      const isPersistedHide = Boolean((e as PageTransitionEvent | undefined)?.persisted);
+      if (!isExplicitTerminalExitRef.current && !isSubmittingRef.current && !isPersistedHide) {
         try {
           sessionStorage.setItem(getCheatReloadSessionKey(attId), String(Date.now()));
         } catch {}
@@ -2177,10 +2226,10 @@ const CBTPage = () => {
       cancelPenaltyCountdown();
     };
 
-    const handlePageShow = () => {
+    const handlePageShow = (e: PageTransitionEvent) => {
       // Pastikan flag reload/navigasi reset saat halaman kembali aktif dari background/bfcache
       isNavigatingOrReloadingRef.current = false;
-      void handleReturn(true);
+      void handleReturn(!e.persisted);
     };
 
     window.addEventListener("beforeunload", handleBeforeUnload);
@@ -2811,6 +2860,26 @@ const CBTPage = () => {
     <div
       className={CBT_SHELL_CLASS}
       style={{ height: cbtLayout.viewportHeight ? `${cbtLayout.viewportHeight}px` : "100dvh" }}
+      onContextMenu={(e) => e.preventDefault()}
+      onClickCapture={(e) => {
+        const target = e.target as HTMLElement;
+        if (target.closest("a[href], area[href]")) {
+          e.preventDefault();
+        }
+      }}
+      onAuxClickCapture={(e) => {
+        const target = e.target as HTMLElement;
+        if (target.closest("img, a, area")) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+      }}
+      onDragStartCapture={(e) => {
+        const target = e.target as HTMLElement;
+        if (target.closest("img, a, area")) {
+          e.preventDefault();
+        }
+      }}
     >
       {canFullscreen && !isExamBrowser && !isFullscreen && !loading && !isLocked && (
         <div className="fixed inset-0 z-[45] bg-slate-900/90 backdrop-blur-md flex flex-col items-center justify-center p-6 text-center animate-in fade-in duration-300">
@@ -3016,10 +3085,20 @@ const CBTPage = () => {
           className="flex-1 min-h-0 overflow-y-auto p-2 pb-6 sm:p-6 space-y-2.5 sm:space-y-6 text-slate-800 overscroll-y-contain"
           onClick={(e) => {
             const target = e.target as HTMLElement;
-            // Only handle clicks on images inside MathText/rich-text content (not SmartImage which has its own handler)
-            if (target.tagName === 'IMG' && target.closest('.html-segment, .math-content') && !target.closest('[data-smart-image]')) {
+            if (target.closest("a, area")) {
+              e.preventDefault();
+            }
+            // Only handle clicks on images inside MathText/rich-text content (not SmartImage or hotspot)
+            if (
+              target.tagName === 'IMG' &&
+              target.closest('.html-segment, .math-content') &&
+              !target.closest('[data-smart-image]') &&
+              !target.closest('[data-hotspot-container]')
+            ) {
+              e.preventDefault();
               e.stopPropagation();
-              const src = (target as HTMLImageElement).src;
+              const img = target as HTMLImageElement;
+              const src = img.currentSrc || img.src;
               if (src) setPreviewImage(src);
             }
           }}

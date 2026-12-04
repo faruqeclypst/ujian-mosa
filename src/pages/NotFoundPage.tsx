@@ -1,90 +1,157 @@
-import React from "react";
-import { Link } from "react-router-dom";
+import { useEffect, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { motion } from "framer-motion";
 import { fadeUp } from "../lib/motion";
-import { Home, ArrowLeft } from "lucide-react";
-import { Button } from "../components/ui/button";
+import { NeonButton } from "../components/ui/NeonButton";
+import { useAuth } from "../context/AuthContext";
+import { useTenant } from "../context/TenantContext";
+
+function getSchoolInitials(name?: string | null): string {
+  const clean = String(name || "").trim();
+  if (!clean) return "EK";
+  const words = clean.split(/\s+/).filter(Boolean);
+  if (words.length === 1) return words[0].slice(0, 2).toUpperCase();
+  return `${words[0][0] || ""}${words[1][0] || ""}`.toUpperCase();
+}
 
 const NotFoundPage = () => {
+  const navigate = useNavigate();
+  const { user } = useAuth();
+  const { school, pb } = useTenant();
+  const [brandName, setBrandName] = useState<string>(() => school?.name || "EXAMKU");
+  const [logoUrl, setLogoUrl] = useState<string>("");
+  const [logoError, setLogoError] = useState(false);
+
+  useEffect(() => {
+    if (school?.name) setBrandName(school.name);
+    const directLogo = (school as { logo_url?: string; logo?: string } | null)?.logo_url
+      || (school as { logo_url?: string; logo?: string } | null)?.logo
+      || "";
+    if (directLogo && (directLogo.startsWith("http") || directLogo.startsWith("data:"))) {
+      setLogoUrl(directLogo);
+      setLogoError(false);
+      return;
+    }
+    if (!pb) return;
+
+    let cancelled = false;
+    pb.collection("settings")
+      .getList(1, 1)
+      .then((res) => {
+        if (cancelled || res.items.length === 0) return;
+        const data: Record<string, unknown> = res.items[0];
+        const rawLogo = String(data.logoUrl || data.logo || "");
+        const resolvedLogo =
+          rawLogo && !rawLogo.startsWith("http") && !rawLogo.startsWith("data:")
+            ? pb.files.getUrl(data as Parameters<typeof pb.files.getUrl>[0], rawLogo)
+            : rawLogo;
+        const rawName = String(data.name || "").trim();
+        if (rawName && rawName !== "EXAMKU") {
+          setBrandName(rawName);
+        }
+        if (resolvedLogo) {
+          setLogoUrl(resolvedLogo);
+          setLogoError(false);
+        }
+      })
+      .catch(() => {
+        // Fallback ke nama tenant dan inisial bila settings tidak dapat diakses
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [pb, school]);
+
+  const handlePrimaryAction = () => {
+    navigate(user ? "/admin" : "/exam");
+  };
+
+  const handleSecondaryAction = () => {
+    if (user) {
+      if (window.history.length > 1) {
+        navigate(-1);
+      } else {
+        navigate("/admin");
+      }
+      return;
+    }
+    navigate("/admin");
+  };
+
   return (
-    <motion.div variants={fadeUp} initial="hidden" animate="visible" className="flex min-h-screen items-center justify-center bg-gradient-to-br from-slate-50 to-slate-100 dark:from-slate-950 dark:to-slate-900 p-6 overflow-hidden relative font-sans">
-      {/* Dynamic Background */}
-      <div className="absolute inset-0 z-0">
-        <div className="absolute top-[-10%] left-[-10%] w-[40%] h-[40%] bg-blue-500/10 rounded-full blur-[120px] animate-pulse"></div>
-        <div className="absolute bottom-[-10%] right-[-10%] w-[40%] h-[40%] bg-indigo-500/10 rounded-full blur-[120px] animate-pulse delay-75"></div>
-        <div className="absolute top-[30%] right-[10%] w-[30%] h-[30%] bg-teal-500/5 rounded-full blur-[100px] animate-pulse delay-150"></div>
-      </div>
-
-      <div className="relative z-10 text-center max-w-lg w-full">
-        {/* Large 404 text with premium glass effect */}
-        <motion.div
-          initial={{ scale: 0.8, opacity: 0 }}
-          animate={{ scale: 1, opacity: 1 }}
-          transition={{ duration: 0.6, type: "spring" }}
-          className="relative"
-        >
-          <h1 className="text-[120px] md:text-[200px] font-black leading-none bg-gradient-to-b from-blue-600 via-indigo-600 to-purple-600 bg-clip-text text-transparent opacity-10 dark:opacity-20 select-none blur-[2px]">
-            404
-          </h1>
-          <div className="absolute inset-0 flex items-center justify-center">
-            <span className="text-6xl md:text-8xl font-black text-slate-900 dark:text-white tracking-tighter drop-shadow-2xl">UPS!</span>
+    <main className="min-h-screen w-full bg-[#fbfbfb] dark:bg-[#0c0d0e] text-neutral-900 dark:text-neutral-100 flex items-center justify-center px-6 py-12 font-sans antialiased">
+      <motion.div
+        variants={fadeUp}
+        initial="hidden"
+        animate="visible"
+        className="w-full max-w-md text-center"
+      >
+        {/* Identitas Portal & Sekolah */}
+        <div className="inline-flex items-center gap-3 text-left mb-8 max-w-full">
+          <div className="h-11 w-11 rounded-xl bg-emerald-950 dark:bg-emerald-900 text-white flex items-center justify-center shrink-0 overflow-hidden shadow-xs">
+            {logoUrl && !logoError ? (
+              <img
+                src={logoUrl}
+                alt={brandName}
+                className="h-full w-full object-contain p-1 bg-white dark:bg-neutral-900"
+                onError={() => setLogoError(true)}
+              />
+            ) : (
+              <span className="text-sm font-bold tracking-tight">
+                {getSchoolInitials(brandName)}
+              </span>
+            )}
           </div>
-        </motion.div>
-
-        {/* Content Section */}
-        <motion.div
-          initial={{ y: 20, opacity: 0 }}
-          animate={{ y: 0, opacity: 1 }}
-          transition={{ delay: 0.3, duration: 0.5 }}
-          className="-mt-6 md:-mt-10"
-        >
-          <div className="mb-8 inline-flex p-5 rounded-[2rem] bg-white dark:bg-slate-800 shadow-2xl shadow-blue-500/10 border border-blue-50 dark:border-blue-900/30 text-blue-600 dark:text-blue-400">
-            <Home size={40} className="animate-bounce" />
+          <div className="min-w-0">
+            <p className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 leading-tight">
+              {user ? "Konsol Admin" : "Portal Ujian"}
+            </p>
+            <p className="text-base font-bold text-neutral-900 dark:text-neutral-100 leading-tight tracking-tight truncate">
+              {brandName}
+            </p>
           </div>
+        </div>
 
-          <h2 className="text-3xl md:text-5xl font-black text-slate-900 dark:text-white mb-4 tracking-tighter uppercase">
-            Halaman Tidak Ditemukan
-          </h2>
-          <p className="text-slate-500 dark:text-slate-400 text-sm md:text-base mb-12 max-w-xs mx-auto font-bold uppercase tracking-widest leading-relaxed opacity-80">
-            Sepertinya Anda tersesat di dimensi yang salah.
-          </p>
-
-          <div className="flex flex-col sm:flex-row items-center justify-center gap-4">
-            <Button
-              asChild
-              className="w-full sm:w-auto rounded-3xl h-16 px-10 bg-slate-900 dark:bg-white text-white dark:text-slate-900 font-black uppercase tracking-widest text-xs shadow-2xl transition-all hover:scale-[1.05] active:scale-95 border-none"
-            >
-              <Link to="/" className="flex items-center gap-3">
-                <Home size={18} />
-                Ke Beranda
-              </Link>
-            </Button>
-
-            <Button
-              variant="outline"
-              onClick={() => window.history.back()}
-              className="w-full sm:w-auto rounded-3xl h-16 px-10 border-2 border-slate-200 dark:border-slate-800 bg-transparent font-black uppercase tracking-widest text-[10px] transition-all hover:scale-[1.05] active:scale-95 text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-900"
-            >
-              <ArrowLeft size={18} className="mr-2" />
-              Kembali
-            </Button>
-          </div>
-        </motion.div>
-
-        {/* Subtle Footer */}
-        <motion.div
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          transition={{ delay: 0.8 }}
-          className="mt-20 flex flex-col items-center gap-4"
+        {/* Angka 404 */}
+        <div
+          aria-hidden="true"
+          className="text-7xl sm:text-8xl font-extrabold tracking-tight tabular-nums text-emerald-700 dark:text-emerald-400 leading-none select-none"
         >
-          <div className="h-1 w-12 bg-gradient-to-r from-transparent via-slate-300 dark:via-slate-700 to-transparent rounded-full" />
-          <p className="text-slate-400 text-[10px] font-black uppercase tracking-[0.4em]">
-            Portal EXAMKU &copy; {new Date().getFullYear()}
-          </p>
-        </motion.div>
-      </div>
-    </motion.div>
+          404
+        </div>
+
+        <h1 className="mt-4 text-2xl sm:text-3xl font-bold tracking-tight text-neutral-900 dark:text-neutral-100">
+          Halaman tidak ditemukan
+        </h1>
+
+        <p className="mt-3 text-sm leading-relaxed text-neutral-600 dark:text-neutral-400">
+          Halaman yang Anda cari tidak tersedia atau telah dipindahkan. Periksa kembali alamat URL, atau kembali ke salah satu halaman di bawah.
+        </p>
+
+        {/* Tombol Navigasi Utama & Sekunder */}
+        <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
+          <NeonButton
+            type="button"
+            variant="primary"
+            size="lg"
+            onClick={handlePrimaryAction}
+          >
+            {user ? "Ke Dashboard" : "Ke Portal Ujian"}
+          </NeonButton>
+
+          <NeonButton
+            type="button"
+            variant="secondary"
+            size="lg"
+            onClick={handleSecondaryAction}
+            className="dark:text-neutral-200 dark:ring-neutral-700 dark:hover:bg-neutral-800 dark:active:bg-neutral-800"
+          >
+            {user ? "Halaman Sebelumnya" : "Masuk ke Admin"}
+          </NeonButton>
+        </div>
+      </motion.div>
+    </main>
   );
 };
 

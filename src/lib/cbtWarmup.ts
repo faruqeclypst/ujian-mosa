@@ -116,6 +116,28 @@ export function getCheatReloadSessionKey(attemptId: string): string {
   return `cbt_reload_at_${attemptId}`;
 }
 
+export function getSebTabSessionKey(attemptId: string): string {
+  return `cbt_seb_tab_${attemptId}`;
+}
+
+export function isIosSafeExamBrowser(
+  uaOverride?: string,
+  hasSebGlobalOverride?: boolean
+): boolean {
+  if (uaOverride === undefined && typeof navigator === "undefined") return false;
+  const ua = uaOverride ?? (navigator.userAgent || "");
+  const maxTouchPoints =
+    typeof navigator !== "undefined" ? navigator.maxTouchPoints || 0 : 0;
+  const isIOSDevice =
+    /iPhone|iPad|iPod/i.test(ua) ||
+    (/Macintosh/i.test(ua) && maxTouchPoints > 1);
+  const hasSebGlobal =
+    hasSebGlobalOverride ??
+    Boolean(typeof window !== "undefined" && (window as { SafeExamBrowser?: unknown }).SafeExamBrowser);
+  const isSEB = /SafeExamBrowser|\bSEB\//i.test(ua) || hasSebGlobal;
+  return isIOSDevice && isSEB;
+}
+
 export function detectNavigationType(): string {
   if (typeof window === "undefined" || typeof performance === "undefined") return "navigate";
   try {
@@ -154,13 +176,30 @@ export function isRefreshDeparture(params: {
   departureMs: number;
   mode: string | null;
   reloadAtMs: number | null;
+  isIosSeB?: boolean;
+  hasSebTabMarker?: boolean;
 }): boolean {
-  const { isInitialLoadCheck, navType, navigationOriginMs, departureMs, mode, reloadAtMs } = params;
+  const {
+    isInitialLoadCheck,
+    navType,
+    navigationOriginMs,
+    departureMs,
+    mode,
+    reloadAtMs,
+    isIosSeB,
+    hasSebTabMarker,
+  } = params;
   if (!isInitialLoadCheck) {
     return false;
   }
   const isReloadNav = navType === "reload";
   const hasReloadSession = !!(reloadAtMs && reloadAtMs > 0);
+  // Di iOS SEB (WKWebView), tombol Reload SEB dapat melaporkan navType "navigate"
+  // atau memakan waktu >2.5 detik di jaringan lambat, namun sessionStorage bertahan
+  // selama reload di tab SEB yang sama (sedangkan force-close SEB menghapus sessionStorage).
+  if (isIosSeB && (isReloadNav || hasReloadSession || hasSebTabMarker)) {
+    return true;
+  }
   if (!isReloadNav && !hasReloadSession) {
     return false;
   }

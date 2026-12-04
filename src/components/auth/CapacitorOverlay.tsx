@@ -1,4 +1,6 @@
 import { useEffect, useState, useRef, useCallback } from "react";
+import { createPortal } from "react-dom";
+import { useLocation } from "react-router-dom";
 import { RefreshCw, LogOut, X, MoreHorizontal, ShieldAlert } from "lucide-react";
 import { Capacitor, registerPlugin } from "@capacitor/core";
 import { App } from "@capacitor/app";
@@ -6,11 +8,13 @@ import { App } from "@capacitor/app";
 const CheatAlert = registerPlugin<any>("CheatAlert");
 
 const CapacitorOverlay = () => {
+  const location = useLocation();
   const [isCapacitor, setIsCapacitor] = useState(false);
   const [showMenu, setShowMenu] = useState(false);
   const [dialogType, setDialogType] = useState<"none" | "refresh" | "exit">("none");
   const [isExitingApp, setIsExitingApp] = useState(false);
   const [isKickedOverlay, setIsKickedOverlay] = useState(false);
+  const [isExamLocked, setIsExamLocked] = useState(false);
 
   // Simple drag implementation
   const fabRef = useRef<HTMLDivElement>(null);
@@ -41,12 +45,13 @@ const CapacitorOverlay = () => {
   }, []);
 
   useEffect(() => {
-    // Only show on Android native platform
-    const isNativeAndroid =
-      (Capacitor.isNativePlatform() && Capacitor.getPlatform() === "android") ||
-      (typeof (window as any).AndroidExam !== "undefined");
+    // Tampilkan pada aplikasi Examku native (Capacitor / AndroidExam / MosaExambro APK)
+    const isNativeExamku =
+      Capacitor.isNativePlatform() ||
+      typeof (window as any).AndroidExam !== "undefined" ||
+      /mosaexambro/i.test(navigator.userAgent);
 
-    if (isNativeAndroid) {
+    if (isNativeExamku) {
       setIsCapacitor(true);
       (window as any).__EXAM_AA_CBT__ = true;
 
@@ -86,17 +91,36 @@ const CapacitorOverlay = () => {
       setShowMenu(false);
       setDialogType("none");
     };
+    const handleExamLockState = (e: Event) => {
+      const locked = Boolean((e as CustomEvent<{ locked?: boolean }>)?.detail?.locked);
+      setIsExamLocked(locked);
+      if (locked) {
+        setPosition({ x: 0, y: 0 });
+        setShowMenu(true);
+        if (!document.getElementById("kicked-double-login-overlay")) {
+          setIsKickedOverlay(false);
+        }
+      }
+    };
     window.addEventListener("app:studentKicked", handleStudentKicked);
+    window.addEventListener("app:examLockState", handleExamLockState);
 
     return () => {
       backListener.then((l) => l.remove());
       window.removeEventListener("app:studentKicked", handleStudentKicked);
+      window.removeEventListener("app:examLockState", handleExamLockState);
     };
   }, []);
 
+  useEffect(() => {
+    if (isKickedOverlay && !document.getElementById("kicked-double-login-overlay")) {
+      setIsKickedOverlay(false);
+    }
+  }, [location.pathname, isKickedOverlay]);
+
   const isExcludedRoute =
-    window.location.pathname.startsWith("/admin") ||
-    window.location.pathname.startsWith("/superadmin");
+    location.pathname.startsWith("/admin") ||
+    location.pathname.startsWith("/superadmin");
 
   if (!isCapacitor || isExcludedRoute || isKickedOverlay) return null;
 
@@ -151,9 +175,9 @@ const CapacitorOverlay = () => {
     }
   };
 
-  return (
+  const overlayContent = (
     <>
-      {/* Draggable Menu Toggle */}
+      {/* Draggable Menu Toggle (Selalu terbuka jelas saat layar penalti 10 menit aktif) */}
       <div
         id="exam-aa-web-fab"
         data-capacitor-overlay="true"
@@ -161,55 +185,81 @@ const CapacitorOverlay = () => {
         onTouchStart={handleTouchStart}
         onTouchMove={handleTouchMove}
         onTouchEnd={handleTouchEnd}
-        style={{ transform: `translate(${position.x}px, ${position.y}px)` }}
-        className="fixed bottom-24 right-5 flex flex-col items-center gap-2.5 z-[9990] pointer-events-auto select-none print:hidden touch-none"
+        style={{ transform: `translate(${position.x}px, ${position.y}px)`, pointerEvents: "auto" }}
+        className={`fixed right-5 flex flex-col items-end gap-2.5 z-[100050] pointer-events-auto select-none print:hidden touch-none ${
+          isExamLocked ? "bottom-6" : "bottom-24 items-center"
+        }`}
       >
-        {showMenu && (
-          <div className="flex flex-col gap-2.5 mb-1 animate-in fade-in slide-in-from-bottom-2 duration-150">
+        {(showMenu || isExamLocked) && (
+          <div className="flex flex-col items-end gap-2.5 mb-1 animate-in fade-in slide-in-from-bottom-2 duration-150">
             {/* Refresh Button */}
             <button
+              type="button"
               onClick={() => {
                 handleRefresh();
                 setShowMenu(false);
               }}
-              className="w-10 h-10 flex items-center justify-center rounded-full bg-emerald-500 text-white shadow-xl border border-emerald-400 active:scale-90 transition-transform"
+              aria-label="Muat ulang halaman"
+              className="w-10 h-10 flex items-center justify-center rounded-full bg-emerald-700 hover:bg-emerald-800 text-white shadow-xl border border-emerald-500 active:scale-90 transition-transform cursor-pointer"
               title="Refresh"
             >
               <RefreshCw size={18} />
             </button>
 
             {/* Exit Button */}
-            <button
-              onClick={() => {
-                setDialogType("exit");
-                setShowMenu(false);
-              }}
-              className="w-10 h-10 flex items-center justify-center rounded-full bg-rose-500 text-white shadow-xl border border-rose-400 active:scale-90 transition-transform"
-              title="Exit"
-            >
-              <LogOut size={18} />
-            </button>
+            {isExamLocked ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setDialogType("exit");
+                }}
+                aria-label="Keluar dari aplikasi Examku"
+                className="h-11 px-4 flex items-center justify-center gap-2 rounded-full bg-rose-700 hover:bg-rose-800 text-white text-xs font-bold shadow-xl border border-rose-500 active:scale-95 transition-transform cursor-pointer"
+                title="Keluar Aplikasi"
+              >
+                <LogOut size={16} />
+                <span>Keluar Aplikasi</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  setDialogType("exit");
+                  setShowMenu(false);
+                }}
+                aria-label="Keluar dari aplikasi Examku"
+                className="w-10 h-10 flex items-center justify-center rounded-full bg-rose-600 hover:bg-rose-700 text-white shadow-xl border border-rose-400 active:scale-90 transition-transform cursor-pointer"
+                title="Exit"
+              >
+                <LogOut size={18} />
+              </button>
+            )}
           </div>
         )}
 
         {/* Main Toggle Button */}
-        <button
-          onClick={() => setShowMenu(!showMenu)}
-          className={`w-12 h-12 flex items-center justify-center rounded-full shadow-2xl border active:scale-90 transition-transform ${
-            showMenu
-              ? "bg-slate-900 border-slate-700 text-white"
-              : "bg-emerald-500 border-emerald-400 text-white"
-          }`}
-        >
-          {showMenu ? <X size={20} /> : <MoreHorizontal size={20} />}
-        </button>
+        {!isExamLocked && (
+          <button
+            type="button"
+            aria-label={showMenu ? "Tutup menu aplikasi" : "Buka menu aplikasi"}
+            onClick={() => setShowMenu(!showMenu)}
+            className={`w-12 h-12 flex items-center justify-center rounded-full shadow-2xl border active:scale-90 transition-transform cursor-pointer ${
+              showMenu
+                ? "bg-slate-900 border-slate-700 text-white"
+                : "bg-emerald-700 border-emerald-500 text-white"
+            }`}
+          >
+            {showMenu ? <X size={20} /> : <MoreHorizontal size={20} />}
+          </button>
+        )}
       </div>
 
       {dialogType !== "none" && (
         <div
           onTouchStart={(e) => e.stopPropagation()}
           onTouchMove={(e) => e.stopPropagation()}
-          className="fixed inset-0 z-[10000] flex items-center justify-center p-6 bg-slate-950/60 pointer-events-auto touch-auto"
+          style={{ pointerEvents: "auto" }}
+          className="fixed inset-0 z-[100060] flex items-center justify-center p-6 bg-slate-950/60 pointer-events-auto touch-auto"
         >
           <div className="bg-white dark:bg-slate-900 w-full max-w-[320px] rounded-2xl p-6 shadow-2xl border border-slate-200 dark:border-slate-800 pointer-events-auto">
             <div className="w-14 h-14 bg-slate-100 dark:bg-slate-800 rounded-2xl flex items-center justify-center mb-4 mx-auto">
@@ -235,7 +285,7 @@ const CapacitorOverlay = () => {
                 type="button"
                 disabled={isExitingApp}
                 onClick={() => setDialogType("none")}
-                className="w-full py-3 rounded-xl font-bold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-sm active:scale-95 transition-all disabled:opacity-50"
+                className="w-full py-3 rounded-xl font-bold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-sm active:scale-95 transition-colors disabled:opacity-50 cursor-pointer"
               >
                 Tidak
               </button>
@@ -243,8 +293,8 @@ const CapacitorOverlay = () => {
                 type="button"
                 disabled={isExitingApp}
                 onClick={dialogType === "refresh" ? handleRefresh : handleExitApp}
-                className={`w-full py-3 rounded-xl font-bold text-white text-sm shadow-md active:scale-95 transition-all disabled:opacity-50 ${
-                  dialogType === "refresh" ? "bg-blue-600 hover:bg-blue-700" : "bg-rose-600 hover:bg-rose-700"
+                className={`w-full py-3 rounded-xl font-bold text-white text-sm shadow-md active:scale-95 transition-colors disabled:opacity-50 cursor-pointer ${
+                  dialogType === "refresh" ? "bg-blue-600 hover:bg-blue-700" : "bg-rose-700 hover:bg-rose-800"
                 }`}
               >
                 {isExitingApp ? "Keluar..." : "Ya"}
@@ -255,6 +305,11 @@ const CapacitorOverlay = () => {
       )}
     </>
   );
+
+  if (typeof document !== "undefined") {
+    return createPortal(overlayContent, document.body);
+  }
+  return overlayContent;
 };
 
 export default CapacitorOverlay;

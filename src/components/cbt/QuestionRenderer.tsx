@@ -245,6 +245,7 @@ function KlasifikasiBody({
                       <MathText
                         content={s.text}
                         disableJustify={true}
+                        disableLinks={true}
                         className="cbt-choice-text text-left font-serif leading-relaxed !p-0 [&_p]:m-0"
                       />
                     </div>
@@ -351,6 +352,7 @@ function KlasifikasiBody({
                           <MathText
                             content={s.text}
                             disableJustify={true}
+                            disableLinks={true}
                             className="cbt-choice-text text-left font-serif leading-snug !p-0 [&_p]:m-0"
                           />
                         </div>
@@ -888,8 +890,62 @@ export const QuestionRenderer = (props: QuestionRendererProps) => {
   // Opsi menjodohkan yang dipilih lewat ketukan (alur sentuh: pilih dulu, lalu ketuk slot)
   const [selectedOption, setSelectedOption] = useState<string | null>(null);
 
+  const imagePreviewProps = (url: string) => ({
+    style: { WebkitTouchCallout: "none" } as React.CSSProperties,
+    onClick: (e: React.MouseEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      onPreviewImage?.(url);
+    },
+    onAuxClick: (e: React.MouseEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+    },
+    onContextMenu: (e: React.MouseEvent) => e.preventDefault(),
+    onDragStart: (e: React.DragEvent) => e.preventDefault(),
+  });
+
   return (
-      <Card className="rounded-[20px] sm:rounded-[35px] border border-slate-100 dark:border-slate-800 overflow-hidden bg-white dark:bg-slate-900 shadow-sm transition-all duration-300">
+      <Card
+        data-cbt-question="true"
+        onContextMenu={(e) => e.preventDefault()}
+        onClickCapture={(e) => {
+          const target = e.target as HTMLElement;
+          if (target.closest("a, area")) {
+            e.preventDefault();
+          }
+        }}
+        onAuxClickCapture={(e) => {
+          const target = e.target as HTMLElement;
+          if (target.closest("img, a, area")) {
+            e.preventDefault();
+            e.stopPropagation();
+          }
+        }}
+        onDragStartCapture={(e) => {
+          const target = e.target as HTMLElement;
+          if (target.closest("img, a, area")) {
+            e.preventDefault();
+          }
+        }}
+        onClick={(e) => {
+          const target = e.target as HTMLElement;
+          if (
+            onPreviewImage &&
+            target.tagName === "IMG" &&
+            target.closest(".html-segment, .math-content") &&
+            !target.closest("[data-smart-image]") &&
+            !target.closest("[data-hotspot-container]")
+          ) {
+            e.preventDefault();
+            e.stopPropagation();
+            const img = target as HTMLImageElement;
+            const src = img.currentSrc || img.src;
+            if (src) onPreviewImage(src);
+          }
+        }}
+        className="rounded-[20px] sm:rounded-[35px] border border-slate-100 dark:border-slate-800 overflow-hidden bg-white dark:bg-slate-900 shadow-sm transition-all duration-300"
+      >
         <CardHeader className="p-3.5 sm:p-8 pb-0 sm:pb-2">
           <div className="relative flex items-center justify-between gap-3 mb-2.5 sm:mb-6 min-h-[38px] sm:min-h-[56px]">
             <div className="flex items-center gap-2.5 sm:gap-4">
@@ -904,14 +960,17 @@ export const QuestionRenderer = (props: QuestionRendererProps) => {
           </div>
 
           {question.imageUrl && !question.text?.includes(question.imageUrl) && (
-            <div className="relative group cursor-zoom-in select-none" onClick={() => onPreviewImage?.(question.imageUrl!)}>
+            <div
+              className="relative group cursor-zoom-in select-none"
+              {...imagePreviewProps(question.imageUrl)}
+            >
               <SmartImage
                 src={question.imageUrl}
                 className="max-w-full h-auto mx-auto block rounded-2xl border border-slate-100 dark:border-slate-800 mb-3 sm:mb-6 transition-transform hover:scale-[1.01] select-none"
                 containerClassName="min-h-[100px] rounded-2xl"
                 alt="Soal"
                 draggable={false}
-                style={{ userSelect: 'none', WebkitUserDrag: 'none' } as React.CSSProperties}
+                style={{ userSelect: 'none', WebkitUserDrag: 'none', WebkitTouchCallout: 'none' } as React.CSSProperties}
               />
               <div className="absolute inset-0 bg-black/5 opacity-0 group-hover:opacity-100 transition-opacity rounded-2xl flex items-center justify-center pointer-events-none">
                 <Maximize2 className="w-8 h-8 text-white drop-shadow-lg" />
@@ -934,6 +993,7 @@ export const QuestionRenderer = (props: QuestionRendererProps) => {
                 <div style={{ fontSize: `${15 * fontSize}px` }}>
                   <MathText
                     content={f.groupText || f.text}
+                    disableLinks={true}
                     className={`leading-relaxed text-slate-800 dark:text-slate-200 font-serif ql-editor !p-0 !overflow-visible selection:bg-emerald-100 dark:selection:bg-emerald-900/40 [&_p]:mb-2.5 last:[&_p]:mb-0`}
                   />
                 </div>
@@ -950,6 +1010,7 @@ export const QuestionRenderer = (props: QuestionRendererProps) => {
           <div style={{ fontSize: `${16 * fontSize}px` }}>
             <MathText
               content={question.text}
+              disableLinks={true}
               className={`ql-editor !p-0 !overflow-visible font-serif text-slate-800 dark:text-slate-200 leading-relaxed break-words [&_strong]:text-slate-900 dark:[&_strong]:text-white [&_b]:text-slate-900 dark:[&_b]:text-white [&_p]:mb-2.5 [&_ol]:list-decimal [&_ul]:list-disc [&_ol]:pl-5 [&_ul]:pl-5 selection:bg-emerald-100 dark:selection:bg-emerald-900/40`}
             />
           </div>
@@ -1034,6 +1095,7 @@ export const QuestionRenderer = (props: QuestionRendererProps) => {
                         <MathText
                           content={c.text}
                           disableJustify={true}
+                          disableLinks={true}
                           className={`break-words font-serif ql-editor !p-0 cbt-choice-text text-left [&_p:not([dir="rtl"]):not(.arabic-text)]:!text-left [&_span:not([dir="rtl"]):not(.arabic-text)]:!text-left [&_div:not([dir="rtl"]):not(.arabic-text)]:!text-left [&_img]:max-w-[300px] [&_img]:h-auto [&_img]:rounded-xl [&_img]:mt-2 text-inherit ${
                             isS ? "font-bold" : "font-normal"
                           }`}
@@ -1042,10 +1104,7 @@ export const QuestionRenderer = (props: QuestionRendererProps) => {
                       {c.imageUrl && (
                         <div
                           className="relative inline-block cursor-zoom-in group mt-3 select-none"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onPreviewImage?.(c.imageUrl!);
-                          }}
+                          {...imagePreviewProps(c.imageUrl)}
                         >
                           <SmartImage
                             src={c.imageUrl}
@@ -1053,7 +1112,7 @@ export const QuestionRenderer = (props: QuestionRendererProps) => {
                             containerClassName="min-h-[70px] rounded-xl sm:rounded-2xl"
                             alt="Choice"
                             draggable={false}
-                            style={{ userSelect: "none", WebkitUserDrag: "none" } as React.CSSProperties}
+                            style={{ userSelect: "none", WebkitUserDrag: "none", WebkitTouchCallout: "none" } as React.CSSProperties}
                           />
                           <div className="absolute inset-0 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none">
                             <Maximize2 className="w-6 h-6 text-white drop-shadow-md" />
@@ -1145,6 +1204,7 @@ export const QuestionRenderer = (props: QuestionRendererProps) => {
                                       <MathText
                                         content={s.text}
                                         disableJustify={true}
+                                        disableLinks={true}
                                         className="cbt-choice-text text-left font-serif leading-relaxed !p-0 [&_p]:m-0"
                                       />
                                     </div>
@@ -1308,6 +1368,7 @@ export const QuestionRenderer = (props: QuestionRendererProps) => {
                                         <MathText
                                           content={s.text}
                                           disableJustify={true}
+                                          disableLinks={true}
                                           className="cbt-choice-text text-left font-serif leading-relaxed !p-0 [&_p]:m-0"
                                         />
                                       </div>
@@ -1366,6 +1427,7 @@ export const QuestionRenderer = (props: QuestionRendererProps) => {
                                 <MathText
                                   content={s.text}
                                   disableJustify={true}
+                                  disableLinks={true}
                                   className="cbt-choice-text text-left font-serif leading-relaxed !p-0 [&_p]:m-0"
                                 />
                               </div>
@@ -1559,8 +1621,10 @@ export const QuestionRenderer = (props: QuestionRendererProps) => {
                       src={imgUrl}
                       alt="Soal hotspot"
                       className="max-w-full h-auto block"
-                      style={{ maxHeight: "60vh" }}
+                      style={{ maxHeight: "60vh", userSelect: "none", WebkitUserDrag: "none", WebkitTouchCallout: "none" } as React.CSSProperties}
                       draggable={false}
+                      onContextMenu={(e) => e.preventDefault()}
+                      onDragStart={(e) => e.preventDefault()}
                       onError={handleImgError}
                     />
                     {markers.map((pt, idx) => (

@@ -697,7 +697,7 @@ code:not(pre code),
   box-shadow: none !important;
 }
 
-/* 🔒 CBT Image Protection - prevent copy/save but allow click-to-zoom */
+/* 🔒 CBT Image Protection - prevent copy/save/touch-callout but allow click-to-zoom */
 .math-content img,
 .html-segment img,
 .ql-editor img {
@@ -707,6 +707,32 @@ code:not(pre code),
   -webkit-touch-callout: none !important;
   cursor: zoom-in !important;
   pointer-events: auto !important;
+}
+
+[data-cbt-question] img,
+[data-cbt-scroll] img,
+[data-smart-image] img {
+  -webkit-user-select: none !important;
+  user-select: none !important;
+  -webkit-user-drag: none !important;
+  -webkit-touch-callout: none !important;
+}
+
+[data-cbt-question] a,
+[data-cbt-scroll] a,
+[data-cbt-question] [data-cbt-blocked-link],
+[data-cbt-scroll] [data-cbt-blocked-link] {
+  -webkit-user-select: none !important;
+  user-select: none !important;
+  -webkit-user-drag: none !important;
+  -webkit-touch-callout: none !important;
+  color: inherit;
+  text-decoration: none;
+}
+
+[data-cbt-question] [data-cbt-blocked-link] img,
+[data-cbt-scroll] [data-cbt-blocked-link] img {
+  cursor: zoom-in !important;
 }
 
 /* Prevent right-click context menu on images in CBT */

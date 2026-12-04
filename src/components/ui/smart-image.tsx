@@ -15,6 +15,8 @@ export const SmartImage = ({
   containerClassName, 
   fallbackText = "Gagal memuat gambar",
   showSkeleton = true,
+  draggable,
+  style,
   ...props 
 }: SmartImageProps) => {
   const [isLoaded, setIsLoaded] = useState(false);
@@ -29,7 +31,7 @@ export const SmartImage = ({
   if (!src) return null;
 
   return (
-    <div className={cn("relative overflow-hidden", containerClassName)}>
+    <div data-smart-image="true" className={cn("relative overflow-hidden", containerClassName)}>
       {showSkeleton && !isLoaded && !isError && (
         <Skeleton className={cn("absolute inset-0 w-full h-full min-h-[100px]", className)} />
       )}
@@ -47,6 +49,8 @@ export const SmartImage = ({
           src={src}
           alt={alt || "Image"}
           loading="lazy"
+          draggable={draggable ?? false}
+          style={style}
           className={cn(
             "transition-opacity duration-500 will-change-opacity",
             isLoaded ? "opacity-100" : "opacity-0",

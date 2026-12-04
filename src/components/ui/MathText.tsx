@@ -11,6 +11,7 @@ interface MathTextProps {
   content: string;
   className?: string;
   disableJustify?: boolean;
+  disableLinks?: boolean;
 }
 
 /**
@@ -18,7 +19,7 @@ interface MathTextProps {
  * Renders HTML content and automatically scans for LaTeX math formulas
  * between delimiters like \( ... \), \[ ... \], $ ... $, and $$ ... $$
  */
-export const MathText: React.FC<MathTextProps> = ({ content, className = "", disableJustify = false }) => {
+export const MathText: React.FC<MathTextProps> = ({ content, className = "", disableJustify = false, disableLinks = false }) => {
   const containerRef = useRef<HTMLDivElement>(null);
 
   // 🔍 Processor for KaTeX
@@ -122,6 +123,12 @@ export const MathText: React.FC<MathTextProps> = ({ content, className = "", dis
       // Add load handlers to images for placeholder support
       const images = containerRef.current.querySelectorAll('img');
       images.forEach(img => {
+        if (disableLinks) {
+          img.setAttribute('draggable', 'false');
+          (img.style as any).webkitUserDrag = 'none';
+          (img.style as any).webkitTouchCallout = 'none';
+          img.style.userSelect = 'none';
+        }
         if (img.complete && img.naturalWidth > 0) {
           img.setAttribute('data-loaded', 'true');
         } else {
@@ -129,8 +136,19 @@ export const MathText: React.FC<MathTextProps> = ({ content, className = "", dis
           img.addEventListener('error', () => img.setAttribute('data-loaded', 'true'), { once: true });
         }
       });
+
+      if (disableLinks) {
+        containerRef.current.querySelectorAll('a, area').forEach(el => {
+          el.removeAttribute('href');
+          el.removeAttribute('xlink:href');
+          el.removeAttribute('target');
+          el.removeAttribute('download');
+          el.removeAttribute('ping');
+          el.setAttribute('tabindex', '-1');
+        });
+      }
     }
-  }, [content]);
+  }, [content, disableLinks]);
 
   /**
    * 🧩 Content Splitter
@@ -218,6 +236,28 @@ export const MathText: React.FC<MathTextProps> = ({ content, className = "", dis
       .replace(/^(\s*<br\s*\/?>\s*)+/gi, '')
       .replace(/(\s*<p[^>]*>(\s*<br\s*\/?>|\s*&nbsp;|\s*)*<\/p>\s*)+$/gi, '')
       .replace(/(\s*<br\s*\/?>\s*)+$/gi, '');
+
+    // Neutralize external links and image drag in CBT so pasted <a href><img/></a> only zooms
+    if (disableLinks) {
+      processed = processed.replace(/<(a|area)\b((?:[^>"']|"[^"]*"|'[^']*')*)>/gi, (_m, tag, attrs) => {
+        const safeAttrs = String(attrs || "")
+          .replace(/\s+(?:xlink:)?href\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "")
+          .replace(/\s+target\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "")
+          .replace(/\s+download(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?/gi, "")
+          .replace(/\s+ping\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "")
+          .replace(/\s+rel\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "")
+          .replace(/\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "");
+        return `<${tag}${safeAttrs} tabindex="-1" data-cbt-blocked-link="true">`;
+      });
+      processed = processed.replace(/<img\b((?:[^>"']|"[^"]*"|'[^']*')*)>/gi, (_m, attrs) => {
+        const cleaned = String(attrs || "")
+          .replace(/\s+draggable\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>/]+)/gi, "")
+          .replace(/\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>/]+)/gi, "");
+        const hasSelfClose = /(?:^|[\s"'])\/\s*$/.test(cleaned);
+        const body = hasSelfClose ? cleaned.replace(/\/\s*$/, "") : cleaned;
+        return `<img${body} draggable="false"${hasSelfClose ? " /" : ""}>`;
+      });
+    }
 
     // Remove justify alignment when disableJustify is enabled (e.g. for exam choice options)
     if (disableJustify) {
