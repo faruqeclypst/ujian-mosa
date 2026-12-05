@@ -28,6 +28,7 @@ const TopNavigation = () => {
   const [isAIModalOpen, setIsAIModalOpen] = useState(false);
   const [modalTab, setModalTab] = useState<"profile" | "password">("profile");
   const [lockedAttempts, setLockedAttempts] = useState<any[]>([]);
+  const [resetRequestList, setResetRequestList] = useState<any[]>([]);
   const [examRooms, setExamRooms] = useState<Record<string, any>>({});
   const [currentTime, setCurrentTime] = useState<string>("");
   const [notifTab, setNotifTab] = useState<"locked" | "reset">("locked");
@@ -95,11 +96,15 @@ const TopNavigation = () => {
         rooms.forEach((r: any) => { roomsMap[r.id] = r; });
         setExamRooms(roomsMap);
 
-        // Fetch Locked Attempts
-        const locked = await pb.collection('attempts').getFullList({
+        // Fetch Locked Attempts — dibatasi 200 dalam SATU request.
+        // (Sebelumnya getFullList tanpa batas: memindai attempts halaman
+        // demi halaman dan membebani PocketBase tenant.)
+        const lockedRes = await pb.collection('attempts').getList(1, 200, {
           filter: 'status = "LOCKED"',
-          expand: 'studentId'
+          expand: 'studentId',
+          sort: '-updated'
         });
+        const locked = lockedRes.items;
 
         if (!isMounted) return;
         setLockedAttempts(locked.map((a: any) => ({
@@ -169,6 +174,40 @@ const TopNavigation = () => {
     };
   }, []);
 
+  // Permintaan reset password: query terarah hanya untuk siswa yang
+  // meminta reset (biasanya segelintir), BUKAN dari daftar students global.
+  // Di-refresh (debounce) saat event realtime students menyentuh
+  // resetRequested — termasuk saat permintaan disetujui/diabaikan.
+  useEffect(() => {
+    if (!pb || role !== "admin") return;
+    let isMounted = true;
+    let refetchTimer: any = null;
+    const fetchResetRequests = async () => {
+      try {
+        const res = await pb.collection('students').getList(1, 100, {
+          filter: 'resetRequested != ""',
+          fields: 'id,name,username,classId,resetRequested',
+          sort: '-resetRequested',
+        });
+        if (!isMounted) return;
+        setResetRequestList(res.items.map((s: any) => ({ ...s, nisn: s.username })));
+      } catch (e) { }
+    };
+    fetchResetRequests();
+    const unsubStudents = pb.collection('students').subscribe("*", (e) => {
+      const rec: any = e.record;
+      if (e.action === "delete" || (rec && "resetRequested" in rec)) {
+        if (refetchTimer) clearTimeout(refetchTimer);
+        refetchTimer = setTimeout(fetchResetRequests, 800);
+      }
+    });
+    return () => {
+      isMounted = false;
+      if (refetchTimer) clearTimeout(refetchTimer);
+      unsubStudents.then((u: any) => u());
+    };
+  }, [pb, role]);
+
   const handleUnlockStudent = async (attId: string) => {
     if (!pb) return;
     try {
@@ -187,6 +226,7 @@ const TopNavigation = () => {
   const {
     teachers,
     students,
+    studentsCount,
     classes,
     universalToken,
     timeLeft,
@@ -264,9 +304,9 @@ const TopNavigation = () => {
     return user?.email || "";
   }, [role, teachers, user]);
 
-  const resetRequests = useMemo(() => {
-    return (students || []).filter((s) => !!s.resetRequested);
-  }, [students]);
+  // Dari query terarah di effect reset di atas (bukan lagi memfilter
+  // daftar students global).
+  const resetRequests = resetRequestList;
 
   const totalNotifications = lockedAttempts.length + resetRequests.length;
 
@@ -715,7 +755,7 @@ const TopNavigation = () => {
                       </span>
                     </div>
                     <span className="text-[10px] font-mono font-bold text-emerald-700 dark:text-emerald-400 bg-emerald-500/15 border border-emerald-500/25 px-2 py-0.5 rounded-full tabular-nums">
-                      {students.length}/{school?.student_quota || 50} {terminology.student}
+                      {studentsCount}/{school?.student_quota || 50} {terminology.student}
                     </span>
                   </div>
                   <div className="pt-2 border-t border-emerald-500/15 flex flex-col gap-0.5 text-[10px] text-neutral-500 dark:text-neutral-400 font-medium">

@@ -96,7 +96,7 @@ export const CbtConnectModal = ({
   };
 
   const { school, terminology } = useTenant();
-  const { universalToken, timeLeft, students } = useExamData();
+  const { universalToken, timeLeft, studentsCount } = useExamData();
 
   const [activeTab, setActiveTab] = useState<"portal" | "exambro" | "server">("portal");
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -138,7 +138,7 @@ export const CbtConnectModal = ({
     setTimeout(() => setCopiedKey(null), 2000);
   };
 
-  const totalStudents = students?.length || 0;
+  const totalStudents = studentsCount || 0;
   const quota = (school as any)?.quota || 1000;
 
   return (

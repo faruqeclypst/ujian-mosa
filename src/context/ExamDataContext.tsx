@@ -11,6 +11,7 @@ import {
   type SemesterType,
 } from "../lib/academicPeriod";
 import { createContext, useContext, useEffect, useState, ReactNode, useCallback, useRef } from "react";
+import { useLocation } from "react-router-dom";
 import { useAuth } from "./AuthContext";
 import { useTenant } from "./TenantContext";
 
@@ -26,6 +27,9 @@ interface ExamDataContextType {
   classes: ClassData[];
   subjects: SubjectData[];
   students: StudentData[];
+  studentsCount: number;
+  studentsLoaded: boolean;
+  ensureStudentsLoaded: () => void;
   examsCount: number;
   questionsCount: number;
   roomsCount: number;
@@ -80,6 +84,10 @@ export const ExamDataProvider = ({ children }: { children: ReactNode }) => {
   const [classes, setClasses] = useState<ClassData[]>([]);
   const [subjects, setSubjects] = useState<SubjectData[]>([]);
   const [students, setStudents] = useState<StudentData[]>([]);
+  const [studentsCount, setStudentsCount] = useState(0);
+  const [studentsLoaded, setStudentsLoaded] = useState(false);
+  const studentsLoadedRef = useRef(false);
+  const studentsLoadingRef = useRef(false);
   const [examsCount, setExamsCount] = useState(0);
   const [questionsCount, setQuestionsCount] = useState(0);
   const [roomsCount, setRoomsCount] = useState(0);
@@ -171,13 +179,14 @@ export const ExamDataProvider = ({ children }: { children: ReactNode }) => {
       // Disable auto-cancellation globally to prevent AbortErrors during parallel fetches
       pb.autoCancellation(false);
 
-      const [tData, cData, sMapel, eCount, qCount, rCount] = await Promise.all([
+      const [tData, cData, sMapel, eCount, qCount, rCount, sCount] = await Promise.all([
         pb.collection("teachers").getFullList({ sort: '-created' }),
         pb.collection("classes").getFullList({ sort: '-created' }),
         pb.collection("subjects").getFullList({ sort: '-created' }),
         pb.collection("exams").getList(1, 1).then(res => res.totalItems).catch(() => 0),
         pb.collection("questions").getList(1, 1).then(res => res.totalItems).catch(() => 0),
         pb.collection("exam_rooms").getList(1, 1, { filter: 'status != "archive"' }).then(res => res.totalItems).catch(() => 0),
+        pb.collection("students").getList(1, 1).then(res => res.totalItems).catch(() => 0),
       ]);
 
       setTeachers(tData.map(i => ({ ...i, id: i.id } as any)));
@@ -186,43 +195,78 @@ export const ExamDataProvider = ({ children }: { children: ReactNode }) => {
       setExamsCount(eCount);
       setQuestionsCount(qCount);
       setRoomsCount(rCount);
+      setStudentsCount(sCount);
 
     } finally {
       setLoading(false);
     }
   }, [pb]);
 
-  // TAHAP 2 (background): students dimuat async TANPA memblokir UI.
+  // TAHAP 2 (lazy): students TIDAK lagi dimuat otomatis untuk semua halaman
+  // admin. Daftar penuh bisa 10rb record (puluhan request) dan membebani
+  // PocketBase tenant, padahal sebagian besar halaman tidak membutuhkannya.
+  // Pemuatan kini hanya terjadi saat rute yang butuh students dibuka
+  // (lihat effect rute di bawah) atau komponen memanggil
+  // ensureStudentsLoaded(). Sekali termuat, subscription realtime menjaga
+  // datanya tetap segar secara incremental (murah).
   // Aman dari race dengan realtime subscription: fetch full-list adalah
   // source of truth dan selalu menang (dieksekusi terakhir), sementara
   // event incremental yang datang lebih dulu akan tertimpa oleh data
   // terbaru dari server — state akhir tetap konsisten.
   const loadStudentsBackground = useCallback(() => {
+    if (studentsLoadedRef.current || studentsLoadingRef.current) return;
+    studentsLoadingRef.current = true;
     pb.collection("students").getFullList({
       sort: '-created',
       fields: STUDENT_FIELDS,
     })
       .then((stData) => {
         setStudents(stData.map(mapStudentRecord));
+        setStudentsCount(stData.length);
+        studentsLoadedRef.current = true;
+        setStudentsLoaded(true);
       })
-      .catch(err => console.error("Error loading students (background):", err));
+      .catch(err => console.error("Error loading students (background):", err))
+      .finally(() => { studentsLoadingRef.current = false; });
   }, [pb, mapStudentRecord]);
+
+  const ensureStudentsLoaded = useCallback(() => {
+    loadStudentsBackground();
+  }, [loadStudentsBackground]);
+
+  // Setelah students termuat penuh, studentsCount selalu mengikuti daftar
+  // lokal (termasuk mutasi CRUD & event realtime incremental).
+  useEffect(() => {
+    if (studentsLoaded) setStudentsCount(students.length);
+  }, [students, studentsLoaded]);
+
+  // Rute-rute admin yang benar-benar membutuhkan daftar students penuh.
+  const location = useLocation();
+  useEffect(() => {
+    const p = location.pathname;
+    const needsStudents =
+      p.startsWith("/admin/student") ||
+      p.startsWith("/admin/cetak-kartu") ||
+      p.startsWith("/admin/alumni") ||
+      p.startsWith("/admin/classes") ||
+      p.startsWith("/admin/monitoring") ||
+      p.startsWith("/admin/penilaian") ||
+      p.startsWith("/admin/ruang-ujian");
+    if (needsStudents) loadStudentsBackground();
+  }, [location.pathname, loadStudentsBackground]);
 
   useEffect(() => {
     let unsubscribeTeachers: any, unsubscribeClasses: any, unsubscribeSubjects: any, unsubscribeStudents: any;
     let unsubscribeExams: any, unsubscribeRooms: any, unsubscribeQuestions: any;
-    let backgroundTimer: any;
 
     const setup = async () => {
       pb.autoCancellation(false);
       // Tahap 1: data kritis (ringan) → UI boleh render.
       await initCritical();
 
-      // Tahap 2: students (berat, 10k records) dijadwalkan setelah delay singkat (500ms),
-      // agar tidak bersaing koneksi HTTP dengan pemuatan tabel halaman aktif.
-      backgroundTimer = setTimeout(() => {
-        loadStudentsBackground();
-      }, 500);
+      // Students TIDAK dimuat di sini lagi — pemuatan penuh kini lazy
+      // per rute (lihat effect rute) agar halaman ringan tidak ikut
+      // menanggung tarikan 10rb record.
 
       // Subscribe with incremental updates instead of initAll (re-fetch everything)
       unsubscribeTeachers = await pb.collection("teachers").subscribe("*", (e) => {
@@ -291,7 +335,6 @@ export const ExamDataProvider = ({ children }: { children: ReactNode }) => {
 
     setup();
     return () => {
-      if (backgroundTimer) clearTimeout(backgroundTimer);
       if (unsubscribeTeachers) unsubscribeTeachers();
       if (unsubscribeClasses) unsubscribeClasses();
       if (unsubscribeSubjects) unsubscribeSubjects();
@@ -799,6 +842,9 @@ export const ExamDataProvider = ({ children }: { children: ReactNode }) => {
         classes,
         subjects,
         students,
+        studentsCount,
+        studentsLoaded,
+        ensureStudentsLoaded,
         examsCount,
         questionsCount,
         roomsCount,

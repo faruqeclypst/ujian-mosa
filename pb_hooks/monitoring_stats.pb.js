@@ -10,11 +10,17 @@
 //    Dipakai halaman Monitoring detail sebagai sumber nama siswa, menggantikan
 //    ketergantungan pada getFullList students global di frontend.
 // 4. GET /api/dashboard-stats -> {students, teachers, classes, subjects,
-//    exams, questions, rooms, roomsActive, ongoingStudents}
+//    exams, questions, rooms, roomsActive, ongoingStudents, finishedStudents,
+//    avgScore, lockedCount}
 //    Semua angka kartu Dashboard sebagai COUNT(*) SQL dalam satu request.
+// 5. GET /api/dashboard-violations -> [{id, status, cheatCount, updated,
+//    roomId, roomName, studentName, nisn, className}]
+//    10 pelanggaran/terkunci teratas untuk Log Pelanggaran Dashboard,
+//    nama siswa+kelas+ruang digabung di SQL. Menggantikan getFullList
+//    attempts seluruh ruang (42rb+ baris) yang dulu ditarik Dashboard.
 //
 // Auth: hanya admin (users dengan role admin / _superusers).
-console.log("[MONITOR] monitoring_stats hook loaded: /api/room-stats, /api/room-detail-stats, /api/room-participants, /api/dashboard-stats");
+console.log("[MONITOR] monitoring_stats hook loaded: /api/room-stats, /api/room-detail-stats, /api/room-participants, /api/dashboard-stats, /api/dashboard-violations");
 
 // CATATAN: helper auth TIDAK boleh didefinisikan di top-level file ini.
 // VM handler PocketBase tidak mewarisi function top-level, sehingga handler
@@ -273,6 +279,7 @@ routerAdd("GET", "/api/dashboard-stats", (e) => {
         const tpl = new DynamicModel({
             students: 0, teachers: 0, classes: 0, subjects: 0, exams: 0,
             questions: 0, rooms: 0, roomsActive: 0, ongoingStudents: 0,
+            finishedStudents: 0, avgScore: 0, lockedCount: 0,
         });
         const rows = arrayOf(tpl);
         $app.db().newQuery(
@@ -285,7 +292,10 @@ routerAdd("GET", "/api/dashboard-stats", (e) => {
             "(SELECT COUNT(*) FROM questions) AS questions, " +
             "(SELECT COUNT(*) FROM exam_rooms) AS rooms, " +
             "(SELECT COUNT(*) FROM exam_rooms WHERE status IS NULL OR status != 'archive') AS roomsActive, " +
-            "(SELECT COUNT(DISTINCT studentId) FROM attempts WHERE status = 'ongoing') AS ongoingStudents"
+            "(SELECT COUNT(DISTINCT studentId) FROM attempts WHERE status = 'ongoing') AS ongoingStudents, " +
+            "(SELECT COUNT(DISTINCT studentId) FROM attempts WHERE status IN ('finished','submitted','graded')) AS finishedStudents, " +
+            "(SELECT CAST(COALESCE(ROUND(AVG(score)), 0) AS INTEGER) FROM attempts WHERE status IN ('finished','submitted','graded') AND score IS NOT NULL) AS avgScore, " +
+            "(SELECT COUNT(*) FROM attempts WHERE status = 'LOCKED') AS lockedCount"
         ).all(rows);
         const r = rows.length > 0 ? rows[0] : {};
         return e.json(200, {
@@ -298,10 +308,78 @@ routerAdd("GET", "/api/dashboard-stats", (e) => {
             rooms: Number(r.rooms) || 0,
             roomsActive: Number(r.roomsActive) || 0,
             ongoingStudents: Number(r.ongoingStudents) || 0,
+            finishedStudents: Number(r.finishedStudents) || 0,
+            avgScore: Number(r.avgScore) || 0,
+            lockedCount: Number(r.lockedCount) || 0,
         });
     } catch (err) {
         console.error("[MONITOR] dashboard-stats error:", err);
         return e.json(500, { error: "gagal menghitung statistik dashboard" });
+    }
+});
+
+// ---------------------------------------------------------------------------
+// 5. GET /api/dashboard-violations
+// 10 attempts bermasalah teratas (LOCKED dulu, lalu cheatCount terbanyak)
+// untuk tab Log Pelanggaran + banner siswa terkunci di Dashboard.
+// Nama siswa, NISN, nama kelas, dan nama ruang digabung di SQL — Dashboard
+// tidak perlu lagi menarik seluruh attempts & students ke frontend.
+// ---------------------------------------------------------------------------
+routerAdd("GET", "/api/dashboard-violations", (e) => {
+    const auth = (() => {
+        try {
+            const info = e.requestInfo();
+            let rec = info ? info.auth : null;
+            if (!rec) {
+                const headers = (info && info.headers) || {};
+                let token = headers["authorization"] || headers["Authorization"] || headers["x-token"] || headers["X-Token"] || "";
+                if (typeof token === "string" && token.indexOf("Bearer ") === 0) token = token.substring(7);
+                if (token) rec = $app.findAuthRecordByToken(token);
+            }
+            if (!rec) return null;
+            let col = "";
+            try { if (rec.collection) col = rec.collection().name; } catch (err) {}
+            return (col === "_superusers" || col === "users") ? rec : null;
+        } catch (err) { return null; }
+    })();
+    if (!auth) return e.json(401, { error: "Autentikasi diperlukan." });
+    try {
+        const tpl = new DynamicModel({
+            id: "", status: "", cheatCount: 0, updated: "",
+            roomId: "", roomName: "", studentName: "", nisn: "", className: "",
+        });
+        const rows = arrayOf(tpl);
+        $app.db().newQuery(
+            "SELECT a.id AS id, a.status AS status, COALESCE(a.cheatCount, 0) AS cheatCount, a.updated AS updated, " +
+            "a.examRoomId AS roomId, COALESCE(r.title, '') AS roomName, " +
+            "COALESCE(s.name, '') AS studentName, COALESCE(s.username, '') AS nisn, COALESCE(c.name, '') AS className " +
+            "FROM attempts a " +
+            "LEFT JOIN students s ON s.id = a.studentId " +
+            "LEFT JOIN classes c ON c.id = s.classId " +
+            "LEFT JOIN exam_rooms r ON r.id = a.examRoomId " +
+            "WHERE a.status = 'LOCKED' OR COALESCE(a.cheatCount, 0) > 0 " +
+            "ORDER BY (a.status = 'LOCKED') DESC, cheatCount DESC, a.updated DESC LIMIT 10"
+        ).all(rows);
+        const out = [];
+        for (let i = 0; i < rows.length; i++) {
+            const r = rows[i];
+            if (!r || !r.id) continue;
+            out.push({
+                id: String(r.id),
+                status: String(r.status || ""),
+                cheatCount: Number(r.cheatCount) || 0,
+                updated: String(r.updated || ""),
+                roomId: String(r.roomId || ""),
+                roomName: String(r.roomName || ""),
+                studentName: String(r.studentName || ""),
+                nisn: String(r.nisn || ""),
+                className: String(r.className || ""),
+            });
+        }
+        return e.json(200, out);
+    } catch (err) {
+        console.error("[MONITOR] dashboard-violations error:", err);
+        return e.json(500, { error: "gagal memuat pelanggaran dashboard" });
     }
 });
 

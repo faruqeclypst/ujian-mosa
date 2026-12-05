@@ -295,7 +295,7 @@ const Sidebar = () => {
   // Section 3: Master Data Submenu (Siswa, Kelas, Mapel, Guru, Alumni)
   const masterDataChildren = React.useMemo(() => {
     const list: Array<{ to: string; label: string; count: number | null }> = [
-      { to: "/admin/student", label: terminology.student, count: examData.students.length },
+      { to: "/admin/student", label: terminology.student, count: examData.studentsCount },
     ];
     if (isAdmin) {
       list.push(
@@ -307,7 +307,7 @@ const Sidebar = () => {
       );
     }
     return list;
-  }, [isAdmin, terminology, examData.students.length, examData.classes.length, examData.subjects.length, examData.teachers.length]);
+  }, [isAdmin, terminology, examData.studentsCount, examData.classes.length, examData.subjects.length, examData.teachers.length]);
 
   // Section 4: Sistem & Pengaturan
   const systemNav = React.useMemo(() => {
@@ -645,7 +645,7 @@ const Sidebar = () => {
                 </div>
                 <div className="flex items-center gap-1.5">
                   <span className="text-[10px] font-mono text-neutral-400 bg-neutral-100 dark:bg-neutral-800 px-1.5 py-0.2 rounded font-normal">
-                    {examData.students.length}
+                    {examData.studentsCount}
                   </span>
                   <ChevronDown className={cn("h-3.5 w-3.5 text-neutral-400 transition-transform duration-200", isMasterDataOpen && "rotate-180")} />
                 </div>
@@ -693,7 +693,7 @@ const Sidebar = () => {
               </TooltipTrigger>
               <TooltipContent side="right">
                 <p className="font-semibold text-xs">Master Data</p>
-                <p className="text-[10px] text-neutral-400">{examData.students.length} {terminology.student}</p>
+                <p className="text-[10px] text-neutral-400">{examData.studentsCount} {terminology.student}</p>
               </TooltipContent>
             </Tooltip>
           )}

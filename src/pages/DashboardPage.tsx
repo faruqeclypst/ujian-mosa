@@ -1,4 +1,4 @@
-import { useEffect, useState, useMemo } from "react";
+import { useEffect, useState, useMemo, useRef } from "react";
 import { useNavigate, Link } from "react-router-dom";
 import {
   ClipboardList,
@@ -91,25 +91,40 @@ const fadeUpItem = {
 export default function DashboardPage() {
   const navigate = useNavigate();
   const { user, role } = useAuth();
-  const { teachers, classes, subjects, students, universalToken, timeLeft } = useExamData();
+  const { teachers, classes, subjects, studentsCount, universalToken, timeLeft } = useExamData();
   const { pb: tenantPb, school, slug: tenantSlugFromContext, terminology, subscriptionStatus } = useTenant();
   const { addToast } = useToast();
   const pb = tenantPb!;
 
-  // Agregasi hitungan dari backend (/api/dashboard-stats): COUNT(*) di SQL
-  // dalam satu request. Angka kartu dashboard tidak lagi dihitung dari
-  // getFullList ribuan record di frontend; fallback ke hitungan lokal hanya
-  // bila endpoint belum tersedia (tenant lama).
-  const [dashStats, setDashStats] = useState<{ students: number; teachers: number; classes: number; subjects: number; exams: number; questions: number; rooms: number; roomsActive: number; ongoingStudents: number } | null>(null);
+  // Agregasi hitungan dari backend: COUNT(*) di SQL dalam request ringan.
+  // Dashboard TIDAK lagi menarik attempts mentah (getFullList 42rb+ baris
+  // dengan filter OR semua ruang = puluhan request belasan detik yang
+  // membebani PocketBase tenant). Semua angka & daftar berasal dari:
+  // - /api/dashboard-stats   -> total & agregat attempts (ongoing/finished/
+  //                             rata-rata nilai/jumlah terkunci)
+  // - /api/room-stats        -> hitungan ongoing/finished per ruang
+  // - /api/dashboard-violations -> 10 pelanggaran teratas (nama sudah JOIN)
+  const [dashStats, setDashStats] = useState<{ students: number; teachers: number; classes: number; subjects: number; exams: number; questions: number; rooms: number; roomsActive: number; ongoingStudents: number; finishedStudents: number; avgScore: number; lockedCount: number } | null>(null);
+  const [roomStats, setRoomStats] = useState<Record<string, { ongoing: number; finished: number }>>({});
+  const [violations, setViolations] = useState<any[]>([]);
+  const loadDashStatsRef = useRef<() => void>(() => { });
   useEffect(() => {
     if (!pb) return;
     let cancelled = false;
     const loadDashStats = async () => {
       try {
-        const st: any = await pb.send("/api/dashboard-stats", { method: "GET" });
-        if (!cancelled && st && typeof st.students === "number") setDashStats(st);
-      } catch (e) { /* endpoint belum tersedia: fallback hitungan lokal */ }
+        const [st, rs, vs] = await Promise.all([
+          pb.send("/api/dashboard-stats", { method: "GET" }).catch(() => null),
+          pb.send("/api/room-stats", { method: "GET" }).catch(() => null),
+          pb.send("/api/dashboard-violations", { method: "GET" }).catch(() => null),
+        ]);
+        if (cancelled) return;
+        if (st && typeof (st as any).students === "number") setDashStats(st as any);
+        if (rs && typeof rs === "object") setRoomStats(rs as any);
+        if (Array.isArray(vs)) setViolations(vs as any[]);
+      } catch (e) { /* endpoint belum tersedia di tenant lama: angka tampil 0 */ }
     };
+    loadDashStatsRef.current = loadDashStats;
     loadDashStats();
     const timer = setInterval(loadDashStats, 30000);
     return () => { cancelled = true; clearInterval(timer); };
@@ -118,7 +133,6 @@ export default function DashboardPage() {
   // ── States ──
   const [exams, setExams] = useState<any[]>([]);
   const [rooms, setRooms] = useState<any[]>([]);
-  const [attempts, setAttempts] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [isCopiedShare, setIsCopiedShare] = useState(false);
   const [isGuideModalOpen, setIsGuideModalOpen] = useState(false);
@@ -160,6 +174,8 @@ export default function DashboardPage() {
   }, [school?.created]);
 
   // ── Data Fetching & Subscriptions ──
+  // Hanya exams & exam_rooms (koleksi kecil) yang ditarik sebagai daftar;
+  // attempts dibaca lewat endpoint agregasi di loadDashStats di atas.
   useEffect(() => {
     let isMounted = true;
     const fetchData = async () => {
@@ -172,17 +188,6 @@ export default function DashboardPage() {
         if (!isMounted) return;
         setExams(examsData);
         setRooms(roomsData);
-
-        const activeRoomsList = roomsData.filter((r: any) => r.status !== "archive");
-        if (activeRoomsList.length > 0) {
-          const filterStr = activeRoomsList.map((r: any) => `examRoomId = "${r.id}"`).join(" || ");
-          const attemptsData = await pb.collection("attempts").getFullList({
-            filter: filterStr,
-            sort: "-updated",
-            fields: "id,status,studentId,student_id,examRoomId,exam_room_id,score,cheatCount,updated,created,examId",
-          });
-          if (isMounted) setAttempts(attemptsData);
-        }
       } catch (err) {
         console.error("Dashboard error:", err);
       } finally {
@@ -207,33 +212,14 @@ export default function DashboardPage() {
       } catch { }
     });
 
-    const unsubAttempts = pb.collection("attempts").subscribe("*", (e) => {
-      if (!isMounted) return;
-      if (e.action === "delete") {
-        setAttempts((prev) => prev.filter((a) => a.id !== e.record.id));
-      } else {
-        setAttempts((prev) => {
-          const idx = prev.findIndex((a) => a.id === e.record.id);
-          const clean = {
-            id: e.record.id,
-            status: e.record.status,
-            studentId: e.record.studentId || e.record.student_id,
-            student_id: e.record.student_id || e.record.studentId,
-            examRoomId: e.record.examRoomId || e.record.exam_room_id,
-            exam_room_id: e.record.exam_room_id || e.record.examRoomId,
-            score: e.record.score,
-            cheatCount: e.record.cheatCount,
-            updated: e.record.updated,
-            created: e.record.created,
-            examId: e.record.examId,
-          };
-          if (idx > -1) {
-            const next = [...prev];
-            next[idx] = { ...next[idx], ...clean };
-            return next;
-          }
-          return [clean, ...prev];
-        });
+    // Perubahan attempts cukup memicu muat ulang agregat backend,
+    // dibatasi maks 1x per 10 detik agar tidak membebani server.
+    let lastStatsReload = 0;
+    const unsubAttempts = pb.collection("attempts").subscribe("*", () => {
+      const now = Date.now();
+      if (now - lastStatsReload > 10000) {
+        lastStatsReload = now;
+        loadDashStatsRef.current();
       }
     });
 
@@ -246,69 +232,37 @@ export default function DashboardPage() {
   }, [pb]);
 
   // ── Derived Stats & Real CBT Tenant Metrics ──
+  // Semua angka attempts berasal dari agregat backend (dashStats/roomStats/
+  // violations), bukan dari daftar attempts lokal.
   const activeRoomsList = useMemo(() => rooms.filter((r) => r.status !== "archive"), [rooms]);
   const activeRooms = dashStats ? dashStats.roomsActive : activeRoomsList.length;
   const totalExams = dashStats ? dashStats.exams : exams.length;
-  const totalStudents = dashStats ? dashStats.students : students.length;
+  const totalStudents = dashStats ? dashStats.students : studentsCount;
 
-  const ongoingStudentsLocal = useMemo(() => {
-    const set = new Set();
-    attempts.forEach((a) => {
-      if (a.status === "ongoing") set.add(a.studentId || a.student_id);
-    });
-    return set.size;
-  }, [attempts]);
-  const ongoingStudents = dashStats ? dashStats.ongoingStudents : ongoingStudentsLocal;
+  const ongoingStudents = dashStats ? dashStats.ongoingStudents : 0;
+  const finishedStudents = dashStats ? dashStats.finishedStudents : 0;
+  const overallAvgScore = dashStats ? dashStats.avgScore : 0;
+  const lockedCount = dashStats ? dashStats.lockedCount : 0;
 
-  const finishedStudents = useMemo(() => {
-    const set = new Set();
-    attempts.forEach((a) => {
-      if (["finished", "submitted", "graded"].includes(a.status)) {
-        set.add(a.studentId || a.student_id);
-      }
-    });
-    return set.size;
-  }, [attempts]);
-
-  // Locked Attempts (Exambro violations)
+  // Attempts terkunci (dari daftar pelanggaran backend; untuk navigasi
+  // banner ke ruang pertama yang punya siswa terkunci)
   const lockedAttempts = useMemo(() => {
-    return attempts.filter((a) => a.status === "LOCKED");
-  }, [attempts]);
+    return violations.filter((v) => v.status === "LOCKED");
+  }, [violations]);
 
-  // Violations log
+  // Violations log — nama siswa/kelas/ruang sudah digabung di backend
   const violationsList = useMemo(() => {
-    const list: any[] = [];
-    attempts.forEach((a) => {
-      if (a.status === "LOCKED" || (a.cheatCount || 0) > 0) {
-        const std = students.find((s) => s.id === (a.studentId || a.student_id));
-        const room = rooms.find((r) => r.id === (a.examRoomId || a.exam_room_id));
-        const cls = classes.find((c) => c.id === std?.classId);
-        list.push({
-          id: a.id,
-          name: std?.name || `${terminology.student} Peserta`,
-          nisn: std?.nisn || "-",
-          className: cls?.name || "-",
-          roomName: room?.room_name || room?.title || "Ruang Ujian",
-          cheatCount: a.cheatCount || 0,
-          status: a.status,
-          updated: a.updated,
-        });
-      }
-    });
-    return list.sort((a, b) => b.cheatCount - a.cheatCount).slice(0, 10);
-  }, [attempts, students, rooms, classes, terminology]);
-
-  const overallAvgScore = useMemo(() => {
-    let sum = 0;
-    let count = 0;
-    attempts.forEach((a) => {
-      if (["finished", "submitted", "graded"].includes(a.status) && typeof a.score === "number") {
-        sum += a.score;
-        count++;
-      }
-    });
-    return count > 0 ? Math.round(sum / count) : 0;
-  }, [attempts]);
+    return violations.map((v) => ({
+      id: v.id,
+      name: v.studentName || `${terminology.student} Peserta`,
+      nisn: v.nisn || "-",
+      className: v.className || "-",
+      roomName: v.roomName || "Ruang Ujian",
+      cheatCount: v.cheatCount || 0,
+      status: v.status,
+      updated: v.updated,
+    }));
+  }, [violations, terminology]);
 
   // Chart timeline activity
   const chartTimeline = useMemo(() => {
@@ -352,6 +306,7 @@ export default function DashboardPage() {
     if (!pb || role !== "admin") return;
     try {
       await pb.collection("attempts").update(attId, { status: "ongoing" });
+      loadDashStatsRef.current();
       addToast({
         title: "Kunci Siswa Dibuka",
         description: "Status pengerjaan siswa telah dikembalikan ke aktif.",
@@ -524,7 +479,7 @@ export default function DashboardPage() {
             </motion.div>
 
             {/* Peringatan hanya tampil jika ada siswa terkunci */}
-            {lockedAttempts.length > 0 && (
+            {lockedCount > 0 && (
               <motion.div
                 variants={fadeUpItem}
                 className="rounded-lg border border-red-200 dark:border-red-900/60 bg-red-50/70 dark:bg-red-950/20 p-3.5 sm:p-4 text-xs sm:text-[13px] text-neutral-800 dark:text-neutral-200 flex items-start justify-between gap-3 shadow-xs"
@@ -533,7 +488,7 @@ export default function DashboardPage() {
                   <ShieldAlert className="h-4 w-4 text-red-600 dark:text-red-400 shrink-0 mt-0.5" />
                   <div className="space-y-0.5 leading-relaxed">
                     <span className="font-semibold text-red-900 dark:text-red-300 mr-1.5">
-                      Peringatan Pengawas: {lockedAttempts.length} {terminology.student} Terkunci
+                      Peringatan Pengawas: {lockedCount} {terminology.student} Terkunci
                     </span>
                     <span className="text-red-700 dark:text-red-400">
                       {terminology.student} terdeteksi keluar dari Exambro atau berpindah tab. Klik tombol di kanan untuk membuka kunci navigasi peserta.
@@ -544,7 +499,7 @@ export default function DashboardPage() {
                   whileHover={{ x: 2 }}
                   type="button"
                   onClick={() => {
-                    const targetRoomId = lockedAttempts[0]?.examRoomId;
+                    const targetRoomId = lockedAttempts[0]?.roomId;
                     if (targetRoomId) sessionStorage.setItem("activeMonitoringRoomId", targetRoomId);
                     navigate(targetRoomId ? `/admin/monitoring?roomId=${targetRoomId}` : "/admin/monitoring");
                   }}
@@ -707,9 +662,8 @@ export default function DashboardPage() {
                         ) : (
                           <div className="divide-y divide-neutral-100 dark:divide-neutral-800">
                             {activeRoomsList.slice(0, 5).map((room) => {
-                              const roomAttempts = attempts.filter((a) => a.examRoomId === room.id || a.exam_room_id === room.id);
-                              const roomOngoing = roomAttempts.filter((a) => a.status === "ongoing").length;
-                              const roomDone = roomAttempts.filter((a) => ["finished", "submitted", "graded"].includes(a.status)).length;
+                              const roomOngoing = roomStats[room.id]?.ongoing ?? 0;
+                              const roomDone = roomStats[room.id]?.finished ?? 0;
                               const roomExam = exams.find((e) => e.id === room.examId || e.id === room.exam_id);
 
                               return (
