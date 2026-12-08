@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Reorder, useDragControls } from "framer-motion";
 import { MathText } from "../ui/MathText";
+import { sanitizePlainText } from "../../lib/sanitizeHtml";
 import { SmartImage } from "../ui/smart-image";
 import { Card, CardHeader, CardContent } from "../ui/card";
 import {
@@ -395,7 +396,7 @@ export interface SharedQuestion {
   choices?: Record<string, { text: string; imageUrl?: string; isCorrect?: boolean }>;
   pairs?: Array<{ id: string; left: string; right: string }>;
   items?: Array<{ id: string; text: string; imageUrl?: string }>;
-  statements?: Array<{ id: string; text: string; answer?: string }>;
+  statements?: Array<{ id: string; text: string; imageUrl?: string; answer?: string }>;
   columns?: Array<{ id: string; text: string }>;
   blanks?: Array<{ id: string; caseSensitive?: boolean }>;
   rumpangText?: string;
@@ -990,7 +991,7 @@ export const QuestionRenderer = (props: QuestionRendererProps) => {
                   <span className="text-[9px] sm:text-[11px] font-black uppercase tracking-[0.2em] text-emerald-500 dark:text-emerald-400">Bacaan</span>
                 </div>
 
-                <div style={{ fontSize: `${15 * fontSize}px` }}>
+                <div className="min-w-0 max-w-full" style={{ fontSize: `${15 * fontSize}px` }}>
                   <MathText
                     content={f.groupText || f.text}
                     disableLinks={true}
@@ -1007,7 +1008,7 @@ export const QuestionRenderer = (props: QuestionRendererProps) => {
 
           <div className="h-1.5 sm:h-4" />
 
-          <div style={{ fontSize: `${16 * fontSize}px` }}>
+          <div className="min-w-0 max-w-full" style={{ fontSize: `${16 * fontSize}px` }}>
             <MathText
               content={question.text}
               disableLinks={true}
@@ -1087,9 +1088,9 @@ export const QuestionRenderer = (props: QuestionRendererProps) => {
                     >
                       {String.fromCharCode(65 + idx)}
                     </div>
-                    <div className="flex-1 overflow-hidden min-w-0 mt-0.5">
+                    <div className="flex-1 min-w-0 max-w-full mt-0.5">
                       <div
-                        className="min-h-[28px] sm:min-h-[36px] flex flex-col justify-center"
+                        className="min-h-[28px] sm:min-h-[36px] min-w-0 max-w-full flex flex-col justify-center"
                         style={{ fontSize: `${15 * fontSize}px` }}
                       >
                         <MathText
@@ -1201,12 +1202,32 @@ export const QuestionRenderer = (props: QuestionRendererProps) => {
                                       {idx + 1}
                                     </span>
                                     <div className="flex-1 min-w-0" style={{ fontSize: `${15 * fontSize}px` }}>
-                                      <MathText
-                                        content={s.text}
-                                        disableJustify={true}
-                                        disableLinks={true}
-                                        className="cbt-choice-text text-left font-serif leading-relaxed !p-0 [&_p]:m-0"
-                                      />
+                                      {s.text && (s.text.replace(/<[^>]*>/g, "").trim() !== "" || s.text.includes("<img")) && (
+                                        <MathText
+                                          content={s.text}
+                                          disableJustify={true}
+                                          disableLinks={true}
+                                          className="break-words cbt-choice-text text-left font-serif leading-relaxed ql-editor !p-0 [&_p:not([dir='rtl']):not(.arabic-text)]:!text-left [&_span:not([dir='rtl']):not(.arabic-text)]:!text-left [&_div:not([dir='rtl']):not(.arabic-text)]:!text-left [&_p]:my-0.5 [&_img]:max-w-[240px] [&_img]:sm:max-w-[300px] [&_img]:h-auto [&_img]:rounded-xl [&_img]:my-2"
+                                        />
+                                      )}
+                                      {s.imageUrl && (
+                                        <div
+                                          className="relative inline-block cursor-zoom-in group mt-2 select-none"
+                                          {...imagePreviewProps(s.imageUrl)}
+                                        >
+                                          <SmartImage
+                                            src={s.imageUrl}
+                                            className="max-h-[180px] sm:max-h-[200px] rounded-xl sm:rounded-2xl border border-slate-100 dark:border-slate-800 group-hover:brightness-90 transition-all select-none"
+                                            containerClassName="min-h-[60px] rounded-xl sm:rounded-2xl"
+                                            alt={`Pernyataan ${idx + 1}`}
+                                            draggable={false}
+                                            style={{ userSelect: "none", WebkitUserDrag: "none", WebkitTouchCallout: "none" } as React.CSSProperties}
+                                          />
+                                          <div className="absolute inset-0 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none">
+                                            <Maximize2 className="w-6 h-6 text-white drop-shadow-md" />
+                                          </div>
+                                        </div>
+                                      )}
                                     </div>
                                   </div>
                                 </td>
@@ -1683,16 +1704,19 @@ export const QuestionRenderer = (props: QuestionRendererProps) => {
                 Ketuk jawaban hingga terpilih, lalu ketuk kotak pasangannya. Ketuk kotak yang sudah terisi untuk mengosongkannya.
               </p>
               <div className="flex flex-col lg:flex-row gap-6">
-              <div className="flex-1 space-y-3">
-                {(question.pairs || []).map(p => {
+              <div className="flex-1 min-w-0 space-y-3">
+                {(question.pairs || []).map((p, pIdx) => {
                   const sA = answer || {}; const v = sA[p.id];
+                  const leftText = sanitizePlainText(p.left || "");
                   return (
-                    <div key={p.id} className="flex items-stretch gap-2">
+                    <div key={`${p.id || "pair"}-${pIdx}`} className="flex items-stretch gap-2 min-w-0">
                       <div
-                        className="flex-1 p-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl font-serif text-slate-800 dark:text-slate-200"
+                        className="flex-1 min-w-0 p-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl font-serif text-slate-800 dark:text-slate-200 break-words"
                         style={{ fontSize: `${15 * fontSize}px` }}
-                      >{p.left}</div>
-                      <div className="flex items-center opacity-20"><ArrowRight className="w-4 h-4" /></div>
+                      >
+                        <MathText content={leftText} disableJustify={true} disableLinks={true} className="!p-0 [&_p]:m-0 leading-snug" />
+                      </div>
+                      <div className="flex items-center opacity-20 shrink-0"><ArrowRight className="w-4 h-4" /></div>
                       <div
                         onDragOver={(e) => { e.preventDefault(); setDragOverSlot(p.id); }}
                         onDragLeave={() => setDragOverSlot(null)}
@@ -1716,13 +1740,13 @@ export const QuestionRenderer = (props: QuestionRendererProps) => {
                             const n = { ...sA }; delete n[p.id]; onAnswer(n);
                           }
                         }}
-                        className={`flex-1 p-1 rounded-xl border-2 border-dashed flex items-center justify-center min-h-[52px] transition-all ${dragOverSlot === p.id && !v ? "bg-emerald-100/50 dark:bg-emerald-900/30 border-emerald-500 scale-[1.02]" :
+                        className={`flex-1 min-w-0 p-1 rounded-xl border-2 border-dashed flex items-center justify-center min-h-[52px] transition-all ${dragOverSlot === p.id && !v ? "bg-emerald-100/50 dark:bg-emerald-900/30 border-emerald-500 scale-[1.02]" :
                             v ? "bg-emerald-50/20 dark:bg-emerald-950/20 border-emerald-400/50 cursor-pointer" :
                               selectedOption ? "bg-emerald-50/60 dark:bg-emerald-950/30 border-emerald-400 cursor-pointer" :
                                 "bg-slate-50/30 dark:bg-slate-900/30 border-slate-200 dark:border-slate-800"
                           }`}
                       >
-                        {v ? <div className="w-full h-full flex items-center justify-center bg-emerald-600 text-white rounded-lg p-2 font-serif shadow-sm" style={{ fontSize: `${14 * fontSize}px` }}>{v}</div> : <span className="text-[10px] font-bold text-slate-300 dark:text-slate-600 uppercase">{selectedOption ? "Ketuk untuk memasang" : "Drop Disini"}</span>}
+                        {v ? <div className="w-full h-full flex items-center justify-center bg-emerald-600 text-white rounded-lg p-2 font-serif shadow-sm break-words text-center min-w-0" style={{ fontSize: `${14 * fontSize}px` }}>{sanitizePlainText(String(v))}</div> : <span className="text-[10px] font-bold text-slate-300 dark:text-slate-600 uppercase">{selectedOption ? "Ketuk untuk memasang" : "Drop Disini"}</span>}
                       </div>
                     </div>
                   );
@@ -1736,9 +1760,9 @@ export const QuestionRenderer = (props: QuestionRendererProps) => {
                     onDragStart={() => setDraggingOption(o)}
                     onDragEnd={() => { setDraggingOption(null); setDragOverSlot(null); }}
                     onClick={() => setSelectedOption(selectedOption === o ? null : o)}
-                    className={`px-3 py-2.5 bg-white dark:bg-slate-800 border-2 rounded-xl font-serif text-emerald-600 dark:text-emerald-400 shadow-sm hover:shadow-md transition-all cursor-grab active:cursor-grabbing select-none ${selectedOption === o ? "border-emerald-500 ring-2 ring-emerald-500/40 bg-emerald-50 dark:bg-emerald-950/40 scale-[1.03]" : "border-slate-100 dark:border-slate-700 hover:border-emerald-300"} ${draggingOption === o ? "opacity-50 scale-95" : ""}`}
+                    className={`px-3 py-2.5 bg-white dark:bg-slate-800 border-2 rounded-xl font-serif text-emerald-600 dark:text-emerald-400 shadow-sm hover:shadow-md transition-all cursor-grab active:cursor-grabbing select-none break-words max-w-full ${selectedOption === o ? "border-emerald-500 ring-2 ring-emerald-500/40 bg-emerald-50 dark:bg-emerald-950/40 scale-[1.03]" : "border-slate-100 dark:border-slate-700 hover:border-emerald-300"} ${draggingOption === o ? "opacity-50 scale-95" : ""}`}
                     style={{ fontSize: `${14 * fontSize}px` }}
-                  >{o}</div>
+                  >{sanitizePlainText(String(o))}</div>
                 ))}
                 {(matchingOptions || []).filter(o => !Object.values(answer || {}).includes(o)).length === 0 && (
                   <p className="text-xs text-slate-400 dark:text-slate-500 font-medium">Semua jawaban sudah terpasang.</p>

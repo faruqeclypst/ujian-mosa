@@ -1,4 +1,5 @@
 import type { NeonBadgeVariant } from "../../../components/ui/NeonBadge";
+import { sanitizePlainText } from "../../../lib/sanitizeHtml";
 
 export type QuestionType =
   | "pilihan_ganda"
@@ -30,7 +31,7 @@ export interface QuestionData {
   // Urutkan / Drag & Drop
   items?: Array<{ id: string; text: string; imageUrl?: string }>;
   // Benar / Salah Statement Matrix / Matriks / Klasifikasi
-  statements?: Array<{ id: string; text: string; answer?: any }>;
+  statements?: Array<{ id: string; text: string; imageUrl?: string; answer?: any }>;
   categories?: Array<{ id: string; text: string }>;
   columns?: Array<{ id: string; text: string }>;
   blanks?: Array<{ id: string; answers: string[]; caseSensitive?: boolean }>;
@@ -77,7 +78,15 @@ export const mapRawQuestionToQuestionData = (q: any): QuestionData => {
   if (!q) return q;
   const rawType = q.field || q.type || "multiple_choice";
   const mappedType = (typeMapReverse[rawType] || rawType || "pilihan_ganda") as QuestionType;
-  const options = q.options || {};
+  let options: any = q.options || {};
+  if (typeof options === "string") {
+    try {
+      options = JSON.parse(options);
+    } catch {
+      options = {};
+    }
+  }
+  if (!options || typeof options !== "object") options = {};
 
   const correctAnswersList = (q.correctAnswer || q.answerKey || "")
     .toString()
@@ -124,27 +133,27 @@ export const mapRawQuestionToQuestionData = (q: any): QuestionData => {
     };
   });
 
-  return {
-    ...q,
-    id: q.id,
-    examId: q.examId || q.exam_id || "",
-    type: mappedType,
-    text: q.text || "",
-    imageUrl: q.imageUrl || "",
-    groupId: q.groupId || q.group_id || "",
-    groupText: q.groupText || q.group_text || "",
-    choices: mappedChoices,
-    pairs:
-      q.pairs ||
-      options.pairs ||
-      (mappedType === "menjodohkan" ? [{ id: "1", left: "", right: "" }] : undefined),
-    items:
-      q.items ||
-      options.items ||
-      (mappedType === "urutkan" || mappedType === "drag_drop"
-        ? [{ id: "1", text: "" }]
-        : undefined),
-    statements:
+  const normalizedPairs = (() => {
+    if (mappedType !== "menjodohkan") return undefined;
+    const rawList = q.pairs || options.pairs || q.items || options.items;
+    if (!Array.isArray(rawList) || rawList.length === 0) {
+      return [{ id: "1", left: "", right: "" }];
+    }
+    const seen = new Set<string>();
+    return rawList.map((p: any, idx: number) => {
+      let pid = String(p?.id ?? idx + 1).trim() || String(idx + 1);
+      while (seen.has(pid)) pid = `${idx + 1}-${seen.size}`;
+      seen.add(pid);
+      return {
+        id: pid,
+        left: sanitizePlainText(String(p?.left ?? p?.premise ?? p?.soal ?? p?.pertanyaan ?? "")),
+        right: sanitizePlainText(String(p?.right ?? p?.response ?? p?.jawaban ?? p?.pasangan ?? "")),
+      };
+    });
+  })();
+
+  const normalizedStatements = (() => {
+    const rawList =
       mappedType === "benar_salah"
         ? q.statements ||
           options.statements ||
@@ -155,7 +164,40 @@ export const mapRawQuestionToQuestionData = (q: any): QuestionData => {
           ]
         : mappedType === "matriks" || mappedType === "klasifikasi"
         ? q.statements || options.statements
-        : undefined,
+        : undefined;
+    if (!Array.isArray(rawList)) return rawList;
+    const seen = new Set<string>();
+    return rawList.map((st: any, idx: number) => {
+      let sid = String(st?.id ?? idx + 1).trim() || String(idx + 1);
+      while (seen.has(sid)) sid = `${idx + 1}-${seen.size}`;
+      seen.add(sid);
+      return {
+        ...st,
+        id: sid,
+        text: String(st?.text || ""),
+        imageUrl: st?.imageUrl || st?.image_url || undefined,
+      };
+    });
+  })();
+
+  return {
+    ...q,
+    id: q.id,
+    examId: q.examId || q.exam_id || "",
+    type: mappedType,
+    text: q.text || "",
+    imageUrl: q.imageUrl || "",
+    groupId: q.groupId || q.group_id || "",
+    groupText: q.groupText || q.group_text || "",
+    choices: mappedChoices,
+    pairs: normalizedPairs,
+    items:
+      q.items ||
+      options.items ||
+      (mappedType === "urutkan" || mappedType === "drag_drop"
+        ? [{ id: "1", text: "" }]
+        : undefined),
+    statements: normalizedStatements,
     categories: mappedType === "klasifikasi" ? (q.categories || options.categories) : undefined,
     columns: (mappedType === "matriks" || mappedType === "klasifikasi") ? (q.columns || options.columns) : undefined,
     blanks: mappedType === "isian_rumpang" ? (q.blanks || options.blanks) : undefined,

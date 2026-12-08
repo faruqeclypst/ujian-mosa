@@ -512,10 +512,14 @@ body {
 .premium-math {
   font-size: 1.05em;
   line-height: 1.5;
+  max-width: 100%;
+  min-width: 0;
   overflow: visible !important;
 }
 
 .premium-math .html-segment {
+  max-width: 100%;
+  min-width: 0;
   overflow: visible !important;
 }
 
@@ -530,36 +534,91 @@ body {
 .math-content.ql-editor,
 .math-content .ql-editor,
 .math-content {
+  max-width: 100%;
+  min-width: 0;
   overflow: visible !important;
 }
 
-/* Inline KaTeX */
-.premium-math .katex {
+/* Inline KaTeX: wrap multi-term equations cleanly at operator boundaries on narrow screens */
+.premium-math .katex,
+.math-content .katex {
   font-size: 1.15em !important;
   color: inherit;
   max-width: 100%;
+  white-space: normal !important;
   overflow: visible !important;
 }
 
-/* Inline KaTeX HTML rendering — bebas scrollbar horizontal & vertikal */
-.premium-math .katex-html {
+.premium-math .katex-html,
+.math-content .katex-html {
   max-width: 100%;
+  white-space: normal !important;
   overflow: visible !important;
-  display: inline-block;
+  display: inline;
   vertical-align: middle;
 }
 
-/* Display/block KaTeX — tampil rapi & utuh tanpa scrollbar */
-.premium-math .katex-display {
-  margin: 0.5em 0;
-  overflow: visible !important;
-  padding: 0.25em 0;
+.premium-math .katex .base,
+.math-content .katex .base {
+  display: inline-block;
+  white-space: nowrap;
   max-width: 100%;
 }
 
-.premium-math .katex-display > .katex {
+/* Wide single inline LaTeX term (e.g. wide fraction or matrix inside $...$): scroll horizontally cleanly */
+.math-content .katex.katex-overflow-scroll,
+.premium-math .katex.katex-overflow-scroll {
+  display: block !important;
+  width: 100% !important;
+  max-width: 100% !important;
+  overflow-x: auto !important;
+  overflow-y: hidden !important;
+  -webkit-overflow-scrolling: touch;
+  padding: 0.4em 0.1em;
+  white-space: nowrap !important;
+  scrollbar-width: thin !important;
+}
+
+.math-content .katex.katex-overflow-scroll > .katex-html,
+.premium-math .katex.katex-overflow-scroll > .katex-html {
+  display: inline-block !important;
+  max-width: none !important;
+  white-space: nowrap !important;
+}
+
+/* Display/block KaTeX: keep unclipped and allow horizontal swipe scroll on narrow viewports */
+.premium-math .katex-display,
+.math-content .katex-display {
+  display: block;
+  margin: 0.5em 0;
+  overflow-x: auto !important;
+  overflow-y: hidden !important;
+  -webkit-overflow-scrolling: touch;
+  padding: 0.45em 0.15em;
   max-width: 100%;
+  scrollbar-width: thin !important;
+}
+
+.premium-math .katex-display > .katex,
+.math-content .katex-display > .katex {
+  display: inline-block;
+  max-width: none !important;
+  white-space: nowrap !important;
   overflow: visible !important;
+}
+
+.premium-math .katex-display > .katex > .katex-html,
+.math-content .katex-display > .katex > .katex-html {
+  display: inline-block !important;
+  max-width: none !important;
+  white-space: nowrap !important;
+}
+
+@media (max-width: 640px) {
+  .premium-math .katex,
+  .math-content .katex {
+    font-size: 1.05em !important;
+  }
 }
 
 /* Fix for small symbols in inline mode when using \displaystyle */
@@ -568,30 +627,33 @@ body {
   overflow: visible !important;
 }
 
-/* Sembunyikan seluruh scrollbar horizontal dan vertikal di seluruh turunan rumus KaTeX */
-.premium-math,
-.premium-math *,
-.premium-math .katex,
-.premium-math .katex-html,
-.premium-math .katex-display,
-.premium-math .katex-display > .katex,
-.katex,
-.katex * {
+/* Hide unintentional scrollbars on non-scrollable KaTeX internals while preserving touch pan on overflowing blocks */
+.premium-math .katex:not(.katex-overflow-scroll),
+.premium-math .katex:not(.katex-overflow-scroll) .katex-html {
   scrollbar-width: none !important;
   -ms-overflow-style: none !important;
 }
 
-.premium-math::-webkit-scrollbar,
-.premium-math *::-webkit-scrollbar,
-.premium-math .katex::-webkit-scrollbar,
-.premium-math .katex-html::-webkit-scrollbar,
-.premium-math .katex-display::-webkit-scrollbar,
-.premium-math .katex-display > .katex::-webkit-scrollbar,
-.katex::-webkit-scrollbar,
-.katex *::-webkit-scrollbar {
+.premium-math .katex:not(.katex-overflow-scroll)::-webkit-scrollbar,
+.premium-math .katex:not(.katex-overflow-scroll) .katex-html::-webkit-scrollbar {
   display: none !important;
   width: 0 !important;
   height: 0 !important;
+}
+
+.premium-math .katex-display::-webkit-scrollbar,
+.math-content .katex-display::-webkit-scrollbar,
+.math-content .katex.katex-overflow-scroll::-webkit-scrollbar,
+.premium-math .katex.katex-overflow-scroll::-webkit-scrollbar {
+  height: 4px !important;
+}
+
+.premium-math .katex-display::-webkit-scrollbar-thumb,
+.math-content .katex-display::-webkit-scrollbar-thumb,
+.math-content .katex.katex-overflow-scroll::-webkit-scrollbar-thumb,
+.premium-math .katex.katex-overflow-scroll::-webkit-scrollbar-thumb {
+  background: rgba(100, 116, 139, 0.35);
+  border-radius: 9999px;
 }
 
 .dark .premium-math .katex {

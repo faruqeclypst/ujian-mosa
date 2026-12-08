@@ -12,13 +12,16 @@
  *    - Jika baris pertama "a. asdad" dan baris kedua "b. asdasdasdf", sub-pernyataan "a." tidak terhapus!
  */
 
+import { sanitizePlainText, sanitizeQuestionHtml } from "./sanitizeHtml";
+
 const WS_PATTERN = `[ \\t\\u00A0\\u200B\\uFEFF]`;
 const BULLET_CHARS = `[\\u2022\\u2023\\u25E6\\u2043\\u2219]`;
+// Jangan pernah anggap label sebelum kata sambung ("(a) dan (b)", "1) dan 2)") sebagai prefix opsi yang harus dipotong
+const CONJUNCTION_GUARD = `(?!${WS_PATTERN}+(?:dan|atau|serta|saja|maupun|&|\\/|,)\\b)`;
 
-// Penanda opsi wajib diikuti minimal 1 spasi (dan bukan digit setelah -/*) agar
-// angka desimal ("1.0 mol", "2.5"), rentang ("1-3"), rasio ("1:2"), maupun
-// bilangan negatif ("-5", "- 5") TIDAK pernah dianggap label opsi dan terpotong.
-const MARKER_CORE_PATTERN = `(?:(?:[a-eA-E1-9][\\.\\)\\:\\-]|\\([a-eA-E1-9]\\))${WS_PATTERN}+|[-*]${WS_PATTERN}+(?![\\d.,])|${BULLET_CHARS}${WS_PATTERN}*)`;
+// Penanda opsi wajib diikuti minimal 1 spasi (dan bukan digit setelah -/*).
+// Angka dalam kurung seperti "(1) dan (2)" adalah isi kombinasi pernyataan, BUKAN label opsi, sehingga dipertahankan utuh.
+const MARKER_CORE_PATTERN = `(?:(?:[a-eA-E][\\.\\)\\:\\-]|\\([a-eA-E]\\)|[1-9][\\.\\)\\:\\-])(?=${WS_PATTERN}+)${CONJUNCTION_GUARD}${WS_PATTERN}+|[-*]${WS_PATTERN}+(?![\\d.,])|${BULLET_CHARS}${WS_PATTERN}*)`;
 
 // Regex untuk mendeteksi awalan label opsi tunggal atau sub-item (misal: "A. ", "a. ", "B) ", "1. ", "• ")
 export const SINGLE_PREFIX_REGEX = new RegExp(`^${WS_PATTERN}*${MARKER_CORE_PATTERN}`);
@@ -26,9 +29,14 @@ export const SINGLE_PREFIX_REGEX = new RegExp(`^${WS_PATTERN}*${MARKER_CORE_PATT
 // Alias untuk kompatibilitas
 export const CHOICE_PREFIX_REGEX = SINGLE_PREFIX_REGEX;
 
-// Regex untuk mendeteksi double prefix pada baris pertama (misal: "a.  a. asdad" atau "b.  (1) asdad")
+// Regex untuk mendeteksi double prefix pada baris pertama (misal: "a.  a. asdad" atau "b.  1. asdad")
 export const DOUBLE_PREFIX_REGEX = new RegExp(
   `^${WS_PATTERN}*(?:[a-eA-E][\\.\\)\\:\\-]|\\([a-eA-E]\\))${WS_PATTERN}+(?=${MARKER_CORE_PATTERN})`
+);
+
+const SUBSEQUENT_LINE_MARKER_REGEX = new RegExp(
+  `(?:<p[^>]*>|<br\\s*\\/?>|\\n)[ \\t]*(?:(?:[b-eB-E2-9][\\.\\)\\:\\-]|\\([b-eB-E]\\))(?=[ \\t]+)${CONJUNCTION_GUARD}[ \\t]+|[-*][ \\t]+(?![\\d.,])|${BULLET_CHARS})`,
+  "i"
 );
 
 export const LEADING_WHITESPACE_REGEX = /^[ \t\u00A0\u200B\uFEFF]+/;
@@ -38,7 +46,7 @@ export const LEADING_WHITESPACE_REGEX = /^[ \t\u00A0\u200B\uFEFF]+/;
  */
 export function sanitizeChoiceText(raw: string): string {
   if (!raw) return "";
-  const lines = raw.split(/\r?\n/);
+  const lines = sanitizePlainText(raw).split(/\r?\n/);
   // Apakah baris ke-2 dan seterusnya memiliki sub-marker (misal "b. ", "c. ", "2. ", dll)?
   const hasSubsequentMarkers = lines.slice(1).some(l => SINGLE_PREFIX_REGEX.test(l.trim()));
 
@@ -72,13 +80,14 @@ export function sanitizeChoiceText(raw: string): string {
  */
 export function sanitizeChoiceContent(html: string): string {
   if (!html || !html.trim()) return "";
-  if (html === "<p><br></p>" || html === "<p></p>") return html;
+  const baseCleaned = sanitizeQuestionHtml(html);
+  if (!baseCleaned || baseCleaned === "<p><br></p>" || baseCleaned === "<p></p>") return baseCleaned;
 
   // 1. Browser environment menggunakan DOMParser
   if (typeof window !== "undefined" && typeof DOMParser !== "undefined") {
     try {
       const parser = new DOMParser();
-      const doc = parser.parseFromString(html, "text/html");
+      const doc = parser.parseFromString(baseCleaned, "text/html");
       const body = doc.body;
 
       // Hapus atribut align dan style yang mengganggu (text-align, color, font-size, background, dll)
@@ -198,7 +207,7 @@ export function sanitizeChoiceContent(html: string): string {
   }
 
   // 2. Fallback regex untuk environment tanpa DOMParser
-  let result = html;
+  let result = baseCleaned;
   result = result.replace(/<\/?h[1-6][^>]*>/gi, "<p>");
   result = result.replace(/<\/?(?:em|i|u|s|strike|font|mark)(?=\s|>|\/)[^>]*>/gi, "");
   result = result.replace(/\s+(?:style|align)="[^"]*"/gi, "");
@@ -206,11 +215,17 @@ export function sanitizeChoiceContent(html: string): string {
   result = result.replace(/&nbsp;/gi, " ");
   result = result.replace(/[\u00A0\u200B\uFEFF]/g, " ");
 
-  const hasSubsequentMarkersFallback = /(?:<p[^>]*>|<br>|\n)[ \t]*(?:(?:[b-eB-E2-9][\.\)\:\-]|\([b-eB-E2-9]\))[ \t]+|[-*][ \t]+(?![\d.,])|[\u2022\u2023\u25E6\u2043\u2219])/i.test(result);
+  const hasSubsequentMarkersFallback = SUBSEQUENT_LINE_MARKER_REGEX.test(result.replace(/^\s*<p[^>]*>/i, ""));
   if (!hasSubsequentMarkersFallback) {
-    result = result.replace(/(<p[^>]*>)[ \t]*(?:(?:[a-eA-E1-5][\.\)\:\-]|\([a-eA-E1-5]\))[ \t]+|[-*][ \t]+(?![\d.,])|[\u2022\u2023\u25E6\u2043\u2219][ \t]*)/gi, "$1");
+    result = result.replace(
+      new RegExp(`(<p[^>]*>)${WS_PATTERN}*${MARKER_CORE_PATTERN}`, "gi"),
+      "$1"
+    );
   } else {
-    result = result.replace(/(<p[^>]*>)[ \t]*(?:[a-eA-E][\.\)\:\-]|\([a-eA-E]\))[ \t]+(?=(?:(?:[a-eA-E1-9][\.\)\:\-]|\([a-eA-E1-9]\))[ \t]+|[-*][ \t]+(?![\d.,])|[\u2022\u2023\u25E6\u2043\u2219]))/gi, "$1");
+    result = result.replace(
+      new RegExp(`(<p[^>]*>)${WS_PATTERN}*(?:[a-eA-E][\\.\\)\\:\\-]|\\([a-eA-E]\\))${WS_PATTERN}+(?=${MARKER_CORE_PATTERN})`, "gi"),
+      "$1"
+    );
   }
   result = result.replace(/(<p[^>]*>)[ \t]+/gi, "$1");
 
@@ -260,7 +275,7 @@ export function cleanDeltaForChoice(delta: any, node?: any): any {
     const op = delta.ops[i];
     if (typeof op.insert === "string") {
       if (atStart) {
-        op.insert = op.insert.replace(/[\u00A0\u200B\uFEFF]/g, " ");
+        op.insert = sanitizePlainText(op.insert).replace(/[\u00A0\u200B\uFEFF]/g, " ");
 
         if (DOUBLE_PREFIX_REGEX.test(op.insert)) {
           op.insert = op.insert.replace(DOUBLE_PREFIX_REGEX, "");
@@ -281,7 +296,7 @@ export function cleanDeltaForChoice(delta: any, node?: any): any {
       if (op.insert.includes("\n")) {
         const innerLines = op.insert.split("\n");
         for (let l = 1; l < innerLines.length; l++) {
-          innerLines[l] = innerLines[l].replace(/[\u00A0\u200B\uFEFF]/g, " ");
+          innerLines[l] = sanitizePlainText(innerLines[l]).replace(/[\u00A0\u200B\uFEFF]/g, " ");
           // Jangan hapus sub-marker (b., c., 2., dll) di baris ke-2 dst! Hanya bersihkan spasi awal agar rata kiri
           if (LEADING_WHITESPACE_REGEX.test(innerLines[l])) {
             innerLines[l] = innerLines[l].replace(LEADING_WHITESPACE_REGEX, "");

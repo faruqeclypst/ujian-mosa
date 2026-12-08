@@ -680,7 +680,6 @@ Silakan lengkapi atau ubah opsi pada kartu konfirmasi di bawah, lalu klik **🚀
         payload: {
           title: cleanParams,
           subject: cleanParams.split(" ")[0] || "Umum",
-          examType: "Ulangan"
         }
       }
     };
@@ -869,7 +868,6 @@ export const executeCreateBankSoal = async (
 ): Promise<{ success: boolean; examId?: string; message: string }> => {
   try {
     const title = (payload.title || "Bank Soal Baru").trim();
-    const examType = payload.examType || "Ulangan";
 
     let subjectId: string | null = null;
     if (payload.subject) {
@@ -895,11 +893,10 @@ export const executeCreateBankSoal = async (
     const createdExam = await pb.collection("exams").create({
       title,
       subjectId,
-      examType,
       status: "active",
       academic_year: normalizeAcademicYear(payload.academic_year) || activePeriod.academicYear,
       semester: normalizeSemester(payload.semester) || activePeriod.semester,
-      group_name: payload.bab || ""
+      group_name: (payload.group_name || payload.bab || "").trim()
     });
 
     const questions = payload.questions || payload.soal || [];
@@ -1020,7 +1017,6 @@ export const executeCreateExamRoom = async (
       const bankSoalRes = await executeCreateBankSoal(pb, {
         title: `Bank Soal ${cleanSubject}`,
         subject: cleanSubject,
-        examType: "Ulangan"
       });
       if (bankSoalRes.success && bankSoalRes.examId) {
         examId = bankSoalRes.examId;

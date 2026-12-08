@@ -1,4 +1,5 @@
 import type { QuestionData, QuestionType } from "../types";
+import { sanitizeQuestionHtml, sanitizePlainText } from "../../../../lib/sanitizeHtml";
 
 export const TYPE_ALIAS_MAP: Record<string, QuestionType> = {
   pilihan_ganda: "pilihan_ganda",
@@ -186,7 +187,7 @@ export function normalizeImportedQuestion(q: any, index: number = 0): QuestionDa
   const options = q.options && typeof q.options === "object" ? q.options : {};
 
   let choices: Record<string, { text: string; imageUrl?: string; isCorrect: boolean }> | undefined = undefined;
-  let statements: Array<{ id: string; text: string; answer?: any }> | undefined = undefined;
+  let statements: Array<{ id: string; text: string; imageUrl?: string; answer?: any }> | undefined = undefined;
   let pairs: Array<{ id: string; left: string; right: string }> | undefined = undefined;
   let items: Array<{ id: string; text: string; imageUrl?: string }> | undefined = undefined;
   let categories: Array<{ id: string; text: string }> | undefined = undefined;
@@ -267,6 +268,7 @@ export function normalizeImportedQuestion(q: any, index: number = 0): QuestionDa
         return {
           id: String(st.id || sIdx + 1),
           text: st.text || "",
+          imageUrl: st.imageUrl || st.image_url || undefined,
           answer: String(st.answer || "benar").toLowerCase() === "salah" ? "salah" : "benar",
         };
       });
@@ -568,7 +570,7 @@ export async function buildQuestionSavePayload(
   const type = q.type || "pilihan_ganda";
   const field = CANONICAL_TO_FIELD_MAP[type] || "multiple_choice";
 
-  let localizedQText = await localizeInlineImages(q.text || "Pertanyaan");
+  let localizedQText = sanitizeQuestionHtml(await localizeInlineImages(q.text || "Pertanyaan"));
   const qImageUrl = q.imageUrl || "";
   let localizedQImageUrl = "";
   if (qImageUrl) {
@@ -581,18 +583,23 @@ export async function buildQuestionSavePayload(
   }
 
   const rawGroupText = q.groupText || "";
-  const localizedGroupText = rawGroupText ? await localizeInlineImages(rawGroupText) : "";
+  const localizedGroupText = rawGroupText ? sanitizeQuestionHtml(await localizeInlineImages(rawGroupText)) : "";
 
   let options: any = {};
   let correctAnswer = q.answerKey || "";
 
   if (type === "benar_salah" && q.statements && Array.isArray(q.statements) && q.statements.length > 0) {
     const validStatements = await Promise.all(
-      q.statements.map(async (st: any) => ({
-        id: String(st.id || Math.random()),
-        text: await localizeInlineImages(st.text || ""),
-        answer: (st.answer || "benar").toLowerCase() === "salah" ? "salah" : "benar",
-      }))
+      q.statements.map(async (st: any, sIdx: number) => {
+        const stmtImg = st.imageUrl || "";
+        const localizedStmtImg = stmtImg ? await localizeImage(stmtImg, `stmt_${orderNumber}_${sIdx}`) : undefined;
+        return {
+          id: String(st.id || sIdx + 1),
+          text: sanitizeQuestionHtml(await localizeInlineImages(st.text || "")),
+          ...(localizedStmtImg ? { imageUrl: localizedStmtImg } : {}),
+          answer: (st.answer || "benar").toLowerCase() === "salah" ? "salah" : "benar",
+        };
+      })
     );
     options = { statements: validStatements };
     correctAnswer = validStatements.map((s) => `${s.id}:${s.answer}`).join(",");
@@ -606,7 +613,7 @@ export async function buildQuestionSavePayload(
       const choiceImg = val.imageUrl || "";
       const localizedChoiceImg = choiceImg ? await localizeImage(choiceImg, `opt_${orderNumber}_${k}`) : undefined;
       opts[k] = {
-        text: val.text ? await localizeInlineImages(val.text) : "",
+        text: val.text ? sanitizeQuestionHtml(await localizeInlineImages(val.text)) : "",
         imageUrl: localizedChoiceImg,
         isCorrect: !!val.isCorrect,
       };
@@ -623,8 +630,9 @@ export async function buildQuestionSavePayload(
       const p = pairs[pIdx];
       localizedPairs.push({
         ...p,
-        left: await localizeInlineImages(p.left || ""),
-        right: await localizeInlineImages(p.right || ""),
+        id: String(p.id || pIdx + 1),
+        left: sanitizePlainText(await localizeInlineImages(p.left || "")),
+        right: sanitizePlainText(await localizeInlineImages(p.right || "")),
       });
     }
     options = { pairs: localizedPairs };

@@ -1707,9 +1707,11 @@ Ketik \`/\` di kolom input untuk melihat daftar template perintah cepat!`,
                               <span className="px-2.5 py-1 rounded-lg bg-neutral-100 dark:bg-neutral-850 text-neutral-700 dark:text-neutral-300 font-medium border border-neutral-200/70 dark:border-neutral-750">
                                 Mapel: <strong>{msg.action.payload?.subject || "Umum"}</strong>
                               </span>
-                              <span className="px-2.5 py-1 rounded-lg bg-neutral-100 dark:bg-neutral-850 text-neutral-700 dark:text-neutral-300 font-medium border border-neutral-200/70 dark:border-neutral-750">
-                                Tipe: <strong>{msg.action.payload?.examType || "Ulangan"}</strong>
-                              </span>
+                              {(msg.action.payload?.group_name || msg.action.payload?.bab) && (
+                                <span className="px-2.5 py-1 rounded-lg bg-neutral-100 dark:bg-neutral-850 text-neutral-700 dark:text-neutral-300 font-medium border border-neutral-200/70 dark:border-neutral-750">
+                                  Agenda: <strong>{msg.action.payload?.group_name || msg.action.payload?.bab}</strong>
+                                </span>
+                              )}
                               {msg.action.payload?.questions && (
                                 <span className="px-2.5 py-1 rounded-lg bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 font-medium border border-emerald-500/25">
                                   Soal Siap: <strong>{msg.action.payload.questions.length} Butir</strong>

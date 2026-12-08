@@ -15,9 +15,12 @@ export interface QuestionTypeDispatcherProps {
   setFormValues: React.Dispatch<React.SetStateAction<any>>;
   choiceFiles?: Record<string, File | null>;
   setChoiceFiles?: React.Dispatch<React.SetStateAction<any>>;
+  statementFiles?: Record<string, File | null>;
+  setStatementFiles?: React.Dispatch<React.SetStateAction<any>>;
   hotspotFile?: File | null;
   setHotspotFile?: React.Dispatch<React.SetStateAction<any>>;
   onPickChoiceImage?: (letter: string) => void;
+  onPickStatementImage?: (statementId: string) => void;
   onPickHotspotImage?: () => void;
   onUploadHotspotImage?: () => void;
   showPreview?: boolean;
@@ -31,9 +34,12 @@ export const QuestionTypeDispatcher: React.FC<QuestionTypeDispatcherProps> = ({
   setFormValues,
   choiceFiles = {},
   setChoiceFiles,
+  statementFiles = {},
+  setStatementFiles,
   hotspotFile = null,
   setHotspotFile,
   onPickChoiceImage = () => {},
+  onPickStatementImage,
   onPickHotspotImage = () => {},
   onUploadHotspotImage,
   showPreview = false,
@@ -94,9 +100,26 @@ export const QuestionTypeDispatcher: React.FC<QuestionTypeDispatcherProps> = ({
     return (
       <TrueFalseEditor
         statements={formValues.statements || []}
+        statementFiles={statementFiles}
         onChangeStatements={(statements) => {
           setFormValues((prev: any) => ({ ...prev, statements }));
         }}
+        onPickStatementImage={onPickStatementImage}
+        onRemoveStatementImage={(statementId) => {
+          setFormValues((prev: any) => ({
+            ...prev,
+            statements: (prev.statements || []).map((s: any) =>
+              String(s.id) === String(statementId) ? { ...s, imageUrl: "" } : s
+            ),
+          }));
+          if (setStatementFiles) {
+            setStatementFiles((prev: any) => ({ ...prev, [statementId]: null }));
+          }
+        }}
+        showPreview={showPreview}
+        quillModules={quillModules}
+        quillFormats={quillFormats}
+        selectedQuestionId={selectedQuestionId}
       />
     );
   }

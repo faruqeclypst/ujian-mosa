@@ -6,6 +6,7 @@ import { Prism as SyntaxHighlighter } from "react-syntax-highlighter";
 import { vscDarkPlus, ghcolors } from "react-syntax-highlighter/dist/esm/styles/prism";
 import { Terminal, Check, Copy } from "lucide-react";
 import { useTheme } from "../../context/ThemeContext";
+import { sanitizeQuestionHtml } from "../../lib/sanitizeHtml";
   
 interface MathTextProps {
   content: string;
@@ -115,39 +116,66 @@ export const MathText: React.FC<MathTextProps> = ({ content, className = "", dis
   };
 
   useEffect(() => {
-    if (containerRef.current) {
-      // Run KaTeX on all HTML segments
-      const segments = containerRef.current.querySelectorAll('.html-segment');
-      segments.forEach(seg => runKatex(seg as HTMLElement));
+    const root = containerRef.current;
+    if (!root) return;
 
-      // Add load handlers to images for placeholder support
-      const images = containerRef.current.querySelectorAll('img');
-      images.forEach(img => {
-        if (disableLinks) {
-          img.setAttribute('draggable', 'false');
-          (img.style as any).webkitUserDrag = 'none';
-          (img.style as any).webkitTouchCallout = 'none';
-          img.style.userSelect = 'none';
-        }
-        if (img.complete && img.naturalWidth > 0) {
-          img.setAttribute('data-loaded', 'true');
-        } else {
-          img.addEventListener('load', () => img.setAttribute('data-loaded', 'true'), { once: true });
-          img.addEventListener('error', () => img.setAttribute('data-loaded', 'true'), { once: true });
+    // Run KaTeX on all HTML segments
+    const segments = root.querySelectorAll('.html-segment');
+    segments.forEach(seg => runKatex(seg as HTMLElement));
+
+    // Promote wide unbreakable inline formulas (e.g. giant fractions/matrices) to touch horizontal scroll
+    const syncOverflowMathScroll = () => {
+      const el = containerRef.current;
+      if (!el) return;
+      const maxContainerWidth = el.clientWidth;
+      if (maxContainerWidth <= 0) return;
+
+      el.querySelectorAll<HTMLElement>('.katex').forEach((katexEl) => {
+        if (katexEl.closest('.katex-display')) return;
+        const boundEl = katexEl.closest('.html-segment') as HTMLElement | null;
+        const limitWidth = boundEl && boundEl.clientWidth > 0 ? boundEl.clientWidth : maxContainerWidth;
+        katexEl.classList.remove('katex-overflow-scroll');
+        if (katexEl.scrollWidth > limitWidth + 2) {
+          katexEl.classList.add('katex-overflow-scroll');
         }
       });
+    };
 
+    const rafId = window.requestAnimationFrame(syncOverflowMathScroll);
+    window.addEventListener('resize', syncOverflowMathScroll);
+
+    // Add load handlers to images for placeholder support
+    const images = root.querySelectorAll('img');
+    images.forEach(img => {
       if (disableLinks) {
-        containerRef.current.querySelectorAll('a, area').forEach(el => {
-          el.removeAttribute('href');
-          el.removeAttribute('xlink:href');
-          el.removeAttribute('target');
-          el.removeAttribute('download');
-          el.removeAttribute('ping');
-          el.setAttribute('tabindex', '-1');
-        });
+        img.setAttribute('draggable', 'false');
+        (img.style as any).webkitUserDrag = 'none';
+        (img.style as any).webkitTouchCallout = 'none';
+        img.style.userSelect = 'none';
       }
+      if (img.complete && img.naturalWidth > 0) {
+        img.setAttribute('data-loaded', 'true');
+      } else {
+        img.addEventListener('load', () => img.setAttribute('data-loaded', 'true'), { once: true });
+        img.addEventListener('error', () => img.setAttribute('data-loaded', 'true'), { once: true });
+      }
+    });
+
+    if (disableLinks) {
+      root.querySelectorAll('a, area').forEach(el => {
+        el.removeAttribute('href');
+        el.removeAttribute('xlink:href');
+        el.removeAttribute('target');
+        el.removeAttribute('download');
+        el.removeAttribute('ping');
+        el.setAttribute('tabindex', '-1');
+      });
     }
+
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      window.removeEventListener('resize', syncOverflowMathScroll);
+    };
   }, [content, disableLinks]);
 
   /**
@@ -228,14 +256,8 @@ export const MathText: React.FC<MathTextProps> = ({ content, className = "", dis
 
   const processHtml = (html: string) => {
     if (!html) return "";
-    let processed = html;
-
-    // Bersihkan baris kosong / paragraf kosong di awal dan di akhir (dari Quill / Word import)
-    processed = processed
-      .replace(/^(\s*<p[^>]*>(\s*<br\s*\/?>|\s*&nbsp;|\s*)*<\/p>\s*)+/gi, '')
-      .replace(/^(\s*<br\s*\/?>\s*)+/gi, '')
-      .replace(/(\s*<p[^>]*>(\s*<br\s*\/?>|\s*&nbsp;|\s*)*<\/p>\s*)+$/gi, '')
-      .replace(/(\s*<br\s*\/?>\s*)+$/gi, '');
+    // Strip Quill cursor spans, BOM/zero-width artifacts, stray \\ before RTL, empty tags, and noisy inline styles
+    let processed = sanitizeQuestionHtml(html);
 
     // Neutralize external links and image drag in CBT so pasted <a href><img/></a> only zooms
     if (disableLinks) {
@@ -335,8 +357,8 @@ export const MathText: React.FC<MathTextProps> = ({ content, className = "", dis
       return processed;
     }
     
-    // Auto-detect Arabic text and style it
-    const arabicRegex = /((?:["'«:(]\s*)?[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF\u0660-\u0669]+(?:[\s\u060C\u061B\u061F\u06D4]+[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF\u0660-\u0669]+)*(?:\s*["'»):.])?)/g;
+    // Auto-detect Arabic text and style it (note: Arabic Presentation Forms-B ends at \uFEFC; exclude U+FEFF BOM)
+    const arabicRegex = /((?:["'«:(]\s*)?[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFC\u0660-\u0669]+(?:[\s\u060C\u061B\u061F\u06D4]+[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFC\u0660-\u0669]+)*(?:\s*["'»):.])?)/g;
     
     processed = processed.replace(arabicRegex, (match) => {
       const cleanMatch = match.trim();
@@ -359,7 +381,7 @@ export const MathText: React.FC<MathTextProps> = ({ content, className = "", dis
   };
 
   return (
-    <div ref={containerRef} className={`math-content premium-math ${className}`}>
+    <div ref={containerRef} className={`math-content premium-math min-w-0 max-w-full ${className}`}>
       {parsedContent.length === 0 ? (
         <div 
           className="html-segment" 

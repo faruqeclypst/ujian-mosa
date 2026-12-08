@@ -19,6 +19,7 @@ import { Badge } from "../../components/ui/badge";
 import { cn } from "../../lib/utils";
 import { syncPendingDataLocked } from "../../lib/syncManager";
 import { syncJitter } from "../../lib/network";
+import { extractStructuredGroup, GROUP_AGENDA_PRESETS, parseStringArraySetting } from "../../lib/academicPeriod";
 import ExamConfirmationPage from "./ExamConfirmationPage";
 
 // ── Isolated banner: typing name + rotating message ──
@@ -108,10 +109,27 @@ DesktopBanner.displayName = "DesktopBanner";
 
 const getExamTypeColorClass = (type: string) => {
   switch (type?.toLowerCase()) {
-    case "uh": case "ulangan harian": return "bg-emerald-50 text-emerald-700 border-emerald-100";
-    case "pts": case "tengah semester": return "bg-amber-50 text-amber-700 border-amber-100";
-    case "pas": case "akhir semester": return "bg-emerald-50 text-emerald-700 border-emerald-100";
-    default: return "bg-slate-50 text-slate-700 border-slate-100";
+    case "uh":
+    case "ulangan":
+    case "ulangan harian":
+      return "bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800/50";
+    case "pts":
+    case "tengah semester":
+      return "bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800/50";
+    case "pas":
+    case "pat":
+    case "akhir semester":
+      return "bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/60 dark:text-rose-300 dark:border-rose-800/50";
+    case "us":
+    case "ujian sekolah":
+      return "bg-indigo-50 text-indigo-700 border-indigo-200 dark:bg-indigo-950/60 dark:text-indigo-300 dark:border-indigo-800/50";
+    case "tryout":
+    case "tryout cbt":
+      return "bg-purple-50 text-purple-700 border-purple-200 dark:bg-purple-950/60 dark:text-purple-300 dark:border-purple-800/50";
+    case "susulan":
+      return "bg-sky-50 text-sky-700 border-sky-200 dark:bg-sky-950/60 dark:text-sky-300 dark:border-sky-800/50";
+    default:
+      return "bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-800 dark:text-slate-200 dark:border-slate-700";
   }
 };
 
@@ -144,6 +162,7 @@ const StudentDashboardPage = () => {
   const isSyncingRef = useRef(false);
   const selectedRoomRef = useRef<any>(null);
   selectedRoomRef.current = selectedRoom;
+  const managedExamGroupsRef = useRef<string[]>([...GROUP_AGENDA_PRESETS]);
 
   const handleManualSync = async () => {
     if (!student || isSyncingRef.current || !navigator.onLine || !pb) return;
@@ -211,6 +230,8 @@ const StudentDashboardPage = () => {
           setSchoolLogo(settingsRecords[0].logoUrl || settingsRecords[0].logo || "");
           const uTok = (settingsRecords[0].universal_token || settingsRecords[0].global_token || settingsRecords[0].globalToken || "").toString();
           if (uTok) setUniversalToken(uTok);
+          const customGroups = parseStringArraySetting((settingsRecords[0] as any).exam_groups);
+          if (customGroups.length > 0) managedExamGroupsRef.current = customGroups;
         }
       }
 
@@ -316,6 +337,15 @@ const StudentDashboardPage = () => {
         if (now >= start && now <= end) timeStatus = "ongoing";
         else if (now > end) timeStatus = "expired";
         const normalizedRoomName = room.room_name || (room as any).roomName || (room as any).title || (room as any).room_code || "Ruang Utama";
+        const allowedGroups = managedExamGroupsRef.current;
+        const roomGroupRaw = String((room as any).group_name || "").trim();
+        const examGroupRaw = String(exam?.group_name || "").trim();
+        const resolvedGroup =
+          extractStructuredGroup(roomGroupRaw, allowedGroups) ||
+          roomGroupRaw ||
+          extractStructuredGroup(examGroupRaw, allowedGroups) ||
+          examGroupRaw;
+        const legacyExamType = String(exam?.examType || (exam as any)?.examtype || "").trim();
         return {
           ...room,
           room_name: normalizedRoomName,
@@ -323,7 +353,7 @@ const StudentDashboardPage = () => {
           examDescription: exam?.title || "Paket Soal",
           subject: exam?.expand?.subjectId?.name || "Mapel",
           teacherName: exam?.expand?.teacherId?.name || "-",
-          examType: exam?.examType || "Latihan",
+          examType: resolvedGroup || legacyExamType,
           timeStatus,
           startTimeDate: start,
           endTimeDate: end
@@ -343,7 +373,7 @@ const StudentDashboardPage = () => {
       });
 
       setActiveRooms(prev => {
-        if (prev.length === allRooms.length && prev.every((r: any, i: number) => r.id === allRooms[i].id && r.timeStatus === allRooms[i].timeStatus && (r as any).show_result === (allRooms[i] as any).show_result)) {
+        if (prev.length === allRooms.length && prev.every((r: any, i: number) => r.id === allRooms[i].id && r.timeStatus === allRooms[i].timeStatus && (r as any).show_result === (allRooms[i] as any).show_result && r.examType === allRooms[i].examType)) {
           return prev;
         }
         return allRooms;
@@ -705,7 +735,9 @@ const StudentDashboardPage = () => {
                                     {room.room_name || "Ruang Ujian"}
                                   </h3>
                                 </div>
-                                <Badge className={cn("text-[8px] font-black uppercase shrink-0 py-1 px-3 rounded-full border-none shadow-sm", getExamTypeColorClass(room.examType))}>{room.examType}</Badge>
+                                {room.examType && (
+                                  <Badge className={cn("text-[8px] font-black uppercase shrink-0 py-1 px-3 rounded-full border shadow-sm", getExamTypeColorClass(room.examType))}>{room.examType}</Badge>
+                                )}
                               </div>
 
                               <div className="mt-1 space-y-3 flex-1">

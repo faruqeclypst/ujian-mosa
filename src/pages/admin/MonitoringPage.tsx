@@ -379,7 +379,6 @@ const MonitoringPage = () => {
           examId: sId,
           examTitle: examObj?.title || "...",
           examTeacherId: examObj?.teacherId,
-          examType: (examObj as any)?.examType || (examObj as any)?.examtype || "UMUM",
           subjectName: subjectObj?.name || "N/A",
           teacherName: teacherObj?.name || "N/A",
           isDisabled: isOff,

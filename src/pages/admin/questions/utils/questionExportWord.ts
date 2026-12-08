@@ -120,7 +120,12 @@ export const exportQuestionsToWord = async ({
     collectFromHtml(q.text);
     addUrl(q.imageUrl);
 
-    if (
+    if (q.type === "benar_salah" && Array.isArray(q.statements) && q.statements.length > 0) {
+      for (const st of q.statements) {
+        collectFromHtml(st?.text);
+        addUrl(st?.imageUrl);
+      }
+    } else if (
       q.choices &&
       (q.type === "pilihan_ganda" || q.type === "pilihan_ganda_kompleks" || q.type === "benar_salah")
     ) {
@@ -250,7 +255,31 @@ export const exportQuestionsToWord = async ({
       }
     }
 
-    if (
+    if (q.type === "benar_salah" && Array.isArray(q.statements) && q.statements.length > 0) {
+      html += `<div style="margin-left: 25pt; margin-bottom: 5pt;">`;
+      html += `<table border="1" cellpadding="4" style="border-collapse: collapse; width: 90%; font-family: 'Times New Roman', serif; font-size: 11pt;">`;
+      html += `<tr style="background-color: #f3f4f6;"><th width="30">No</th><th>Pernyataan</th><th width="50">Benar</th><th width="50">Salah</th></tr>`;
+      for (let sIdx = 0; sIdx < q.statements.length; sIdx++) {
+        const st = q.statements[sIdx];
+        let stHtml = cleanForWord(processHtmlInlineImages(processLatex(st.text || ""), imageMapping));
+        if (st.imageUrl) {
+          const absStImg = getAbsoluteUrl(st.imageUrl);
+          const info = imageMapping.get(st.imageUrl) || (absStImg ? imageMapping.get(absStImg) : undefined);
+          if (info) {
+            const displayW = Math.round(info.width > 181 ? 181 : info.width);
+            const displayH = Math.round(info.width > 181 ? (info.height * 181) / info.width : info.height);
+            stHtml += `${stHtml ? "<br/>" : ""}<img src="${info.mappedUrl}" width="${displayW}" height="${displayH}" alt="Gambar Pernyataan" />`;
+          }
+        }
+        html += `<tr><td align="center" valign="top">${sIdx + 1}</td><td valign="top">${stHtml}</td><td align="center">&#9744;</td><td align="center">&#9744;</td></tr>`;
+      }
+      html += `</table></div>`;
+      html += `<p class="spacer">&nbsp;</p>`;
+      const ans = q.statements
+        .map((st: any, sIdx: number) => `${sIdx + 1}:${String(st.answer || "benar").toLowerCase() === "salah" ? "S" : "B"}`)
+        .join(", ");
+      keys += `<tr><td align="center">${i + 1}</td><td align="center"><b>${ans || "-"}</b></td></tr>`;
+    } else if (
       q.choices &&
       (q.type === "pilihan_ganda" || q.type === "pilihan_ganda_kompleks" || q.type === "benar_salah")
     ) {

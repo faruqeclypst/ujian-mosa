@@ -514,7 +514,11 @@ export const QuestionBatchDialog: React.FC<QuestionBatchDialogProps> = ({
                             </div>
                           ))}
                           <Button variant="ghost" size="sm" className="text-xs text-purple-500" onClick={() => {
-                            const newPairs = [...(q.pairs || []), { id: String((q.pairs?.length || 0) + 1), left: "", right: "" }];
+                            const existingPairs = q.pairs || [];
+                            const usedIds = new Set(existingPairs.map((p: any) => String(p.id)));
+                            let nextNum = existingPairs.length + 1;
+                            while (usedIds.has(String(nextNum))) nextNum++;
+                            const newPairs = [...existingPairs, { id: String(nextNum), left: "", right: "" }];
                             updateBatchItem(index, 'pairs', newPairs);
                           }}>+ Tambah Pasangan</Button>
                         </div>

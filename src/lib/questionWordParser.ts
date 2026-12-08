@@ -112,14 +112,24 @@ export const parseQuestionsFromWord = async (file: File, options?: { includeEssa
   });
 
   // Step 2c: Fix ordered lists — preserve numeric list markers (e.g. 1) 2) 3))
-  // Since CSS list-style-type may be overridden, convert <ol><li> to explicit numbered paragraphs.
-  html = html.replace(/<ol[^>]*>([\s\S]*?)<\/ol>/g, (match, content) => {
+  // Since CSS list-style-type may be overridden, convert <ol><li> to explicit numbered/lettered paragraphs.
+  html = html.replace(/<ol([^>]*)>([\s\S]*?)<\/ol>/gi, (_match, attrs: string, content: string) => {
     let index = 0;
-    const items = content.replace(/<li[^>]*>([\s\S]*?)<\/li>/g, (_: string, inner: string) => {
+    const isUpperAlpha = /\btype\s*=\s*["']?A["']?/i.test(attrs) || /upper-alpha/i.test(attrs);
+    const isLowerAlpha = /\btype\s*=\s*["']?a["']?/i.test(attrs) || /lower-alpha/i.test(attrs);
+    const items = content.replace(/<li[^>]*>([\s\S]*?)<\/li>/gi, (_m: string, inner: string) => {
       const trimmed = inner.trim();
       index++;
-      if (/^\(?[0-9a-zA-Z]{1,3}[\.\)]/.test(trimmed)) {
+      // Only skip prepending if inner text genuinely starts with an explicit bullet/number marker,
+      // NOT parenthesized references such as "(1) dan (2)".
+      if (/^(?:[0-9]{1,3}|[a-zA-Z])[\.\)]\s/.test(trimmed)) {
         return `<p style="margin-left:1.5em;">${trimmed}</p>`;
+      }
+      if (isUpperAlpha) {
+        return `<p style="margin-left:1.5em;">${String.fromCharCode(64 + index)}. ${trimmed}</p>`;
+      }
+      if (isLowerAlpha) {
+        return `<p style="margin-left:1.5em;">${String.fromCharCode(96 + index)}. ${trimmed}</p>`;
       }
       return `<p style="margin-left:1.5em;">${index}) ${trimmed}</p>`;
     });
@@ -468,7 +478,9 @@ export const parseQuestionsFromWord = async (file: File, options?: { includeEssa
         if (m) {
           matchedChoicesInRow++;
           const letter = m[1].toLowerCase();
-          const cHtml = cell.innerHTML.replace(/^[\s\S]*?[A-Ea-e][\.\)\s]+/, '').trim();
+          const markerLength = m[0].length - m[2].length;
+          const strippedHtml = stripLeadingCharsFromHtml(cell, markerLength);
+          const cHtml = strippedHtml.replace(/<[^>]*>/g, '').trim() ? strippedHtml : m[2].trim();
           const cImgs = extractImages(cell);
           curQChoices[letter] = {
             text: cHtml || m[2].trim(),

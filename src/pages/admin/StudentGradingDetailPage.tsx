@@ -657,8 +657,17 @@ const StudentGradingDetailPage = () => {
               const isMatch = userAns && userAns.toLowerCase() === (st.answer || "benar").toLowerCase();
               return (
                 <div key={st.id} className="text-xs flex items-start justify-between gap-2 border-b border-neutral-100 dark:border-neutral-800/60 pb-1 last:border-0 last:pb-0">
-                  <div className="flex-1 text-neutral-700 dark:text-neutral-300">
-                    <MathText content={st.text} className="inline text-xs [&_p]:inline [&_p]:m-0" />
+                  <div className="flex-1 min-w-0 text-neutral-700 dark:text-neutral-300 space-y-1">
+                    {st.text && (st.text.replace(/<[^>]*>/g, "").trim() !== "" || st.text.includes("<img")) && (
+                      <MathText content={st.text} className="inline text-xs [&_p]:inline [&_p]:m-0 [&_img]:max-h-20 [&_img]:w-auto [&_img]:rounded-md [&_img]:my-1" />
+                    )}
+                    {(st.imageUrl || st.image_url) && (
+                      <img
+                        src={st.imageUrl || st.image_url}
+                        alt="Gambar pernyataan"
+                        className="max-h-20 w-auto rounded-md border border-neutral-200 dark:border-neutral-700 object-contain"
+                      />
+                    )}
                   </div>
                   <div className="shrink-0 flex items-center gap-1">
                     {userAns ? (
@@ -781,8 +790,17 @@ const StudentGradingDetailPage = () => {
               const isMatch = userVal !== undefined && String(userVal) === expected && userVal !== "";
               return (
                 <div key={st.id} className="text-xs flex items-start justify-between gap-2 border-b border-neutral-100 dark:border-neutral-800/60 pb-1 last:border-0 last:pb-0">
-                  <div className="flex-1 text-neutral-700 dark:text-neutral-300">
-                    <MathText content={st.text} className="inline text-xs [&_p]:inline [&_p]:m-0" />
+                  <div className="flex-1 min-w-0 text-neutral-700 dark:text-neutral-300 space-y-1">
+                    {st.text && (st.text.replace(/<[^>]*>/g, "").trim() !== "" || st.text.includes("<img")) && (
+                      <MathText content={st.text} className="inline text-xs [&_p]:inline [&_p]:m-0 [&_img]:max-h-20 [&_img]:w-auto [&_img]:rounded-md [&_img]:my-1" />
+                    )}
+                    {(st.imageUrl || st.image_url) && (
+                      <img
+                        src={st.imageUrl || st.image_url}
+                        alt="Gambar pernyataan"
+                        className="max-h-20 w-auto rounded-md border border-neutral-200 dark:border-neutral-700 object-contain"
+                      />
+                    )}
                   </div>
                   <div className="shrink-0 flex items-center gap-1">
                     {userVal ? (

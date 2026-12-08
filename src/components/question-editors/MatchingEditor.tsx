@@ -16,20 +16,32 @@ export const MatchingEditor: React.FC<MatchingEditorProps> = ({
   const [canDrag, setCanDrag] = useState(false);
   const [draggedIndex, setDraggedIndex] = useState<number | null>(null);
 
-  const handlePairChange = (id: string, field: "left" | "right", value: string) => {
-    const updated = pairs.map((p) => (p.id === id ? { ...p, [field]: value } : p));
+  const handlePairChange = (index: number, field: "left" | "right", value: string) => {
+    const seen = new Set<string>();
+    const updated = pairs.map((p, idx) => {
+      let id = String(p.id || idx + 1);
+      if (seen.has(id)) id = `${idx + 1}-${Date.now().toString(36)}`;
+      seen.add(id);
+      return idx === index ? { ...p, id, [field]: value } : { ...p, id };
+    });
     onChangePairs(updated);
   };
 
-  const handleRemovePair = (id: string) => {
+  const handleRemovePair = (index: number) => {
     if (pairs.length <= 1) return;
-    const updated = pairs.filter((p) => p.id !== id);
+    const updated = pairs.filter((_, idx) => idx !== index);
     onChangePairs(updated);
   };
 
   const handleAddPair = () => {
-    const newId = Date.now().toString();
-    onChangePairs([...pairs, { id: newId, left: "", right: "" }]);
+    const maxNumericId = pairs.reduce((max, p) => {
+      const n = parseInt(String(p.id), 10);
+      return !isNaN(n) && n < 100000 && n > max ? n : max;
+    }, pairs.length);
+    const existingIds = new Set(pairs.map((p) => String(p.id)));
+    let candidate = maxNumericId + 1;
+    while (existingIds.has(String(candidate))) candidate++;
+    onChangePairs([...pairs, { id: String(candidate), left: "", right: "" }]);
   };
 
   return (
@@ -46,7 +58,7 @@ export const MatchingEditor: React.FC<MatchingEditorProps> = ({
       <div className="space-y-2.5">
         {pairs.map((pair, index) => (
           <div
-            key={pair.id}
+            key={`${pair.id || "pair"}-${index}`}
             draggable={canDrag}
             onDragStart={() => setDraggedIndex(index)}
             onDragOver={(e) => e.preventDefault()}
@@ -63,44 +75,51 @@ export const MatchingEditor: React.FC<MatchingEditorProps> = ({
               setDraggedIndex(null);
               setCanDrag(false);
             }}
-            className="flex gap-2.5 items-center p-3 rounded-xl bg-white dark:bg-slate-900/40 border border-slate-200 dark:border-slate-800 shadow-xs"
+            className="flex flex-col sm:flex-row gap-2 sm:gap-2.5 sm:items-center p-3 rounded-xl bg-white dark:bg-slate-900/40 border border-slate-200 dark:border-slate-800 shadow-xs"
           >
-            <div
-              onMouseEnter={() => setCanDrag(true)}
-              onMouseLeave={() => setCanDrag(false)}
-              className="cursor-grab active:cursor-grabbing p-1 text-slate-300 hover:text-slate-500"
-              title="Tahan dan geser untuk ubah urutan"
-            >
-              <GripVertical className="h-4 w-4" />
+            <div className="flex items-center gap-2 flex-1 min-w-0">
+              <div
+                onMouseEnter={() => setCanDrag(true)}
+                onMouseLeave={() => setCanDrag(false)}
+                className="cursor-grab active:cursor-grabbing p-1 text-slate-400 hover:text-slate-600 dark:text-slate-500 dark:hover:text-slate-300 shrink-0"
+                title="Tahan dan geser untuk ubah urutan"
+              >
+                <GripVertical className="h-4 w-4" />
+              </div>
+
+              <Input
+                placeholder="Teks pernyataan kiri..."
+                aria-label={`Pernyataan kiri ke-${index + 1}`}
+                value={pair.left}
+                onChange={(e) => handlePairChange(index, "left", e.target.value)}
+                className="min-h-[40px] h-10 text-xs flex-1 min-w-0 bg-slate-50/50 dark:bg-slate-900 border-slate-200 dark:border-slate-700"
+              />
             </div>
 
-            <Input
-              placeholder="Teks pernyataan kiri..."
-              value={pair.left}
-              onChange={(e) => handlePairChange(pair.id, "left", e.target.value)}
-              className="h-10 text-xs flex-1 bg-slate-50/50 dark:bg-slate-900 border-slate-200 dark:border-slate-700"
-            />
+            <ArrowLeft className="hidden sm:block w-4 h-4 rotate-180 text-slate-400 shrink-0" />
 
-            <ArrowLeft className="w-4 h-4 rotate-180 text-slate-400 shrink-0" />
+            <div className="flex items-center gap-2 flex-1 min-w-0 pl-7 sm:pl-0">
+              <Input
+                placeholder="Teks pasangan kanan..."
+                aria-label={`Pasangan kanan ke-${index + 1}`}
+                value={pair.right}
+                onChange={(e) => handlePairChange(index, "right", e.target.value)}
+                className="min-h-[40px] h-10 text-xs flex-1 min-w-0 bg-slate-50/50 dark:bg-slate-900 border-slate-200 dark:border-slate-700"
+              />
 
-            <Input
-              placeholder="Teks pasangan kanan..."
-              value={pair.right}
-              onChange={(e) => handlePairChange(pair.id, "right", e.target.value)}
-              className="h-10 text-xs flex-1 bg-slate-50/50 dark:bg-slate-900 border-slate-200 dark:border-slate-700"
-            />
-
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              onClick={() => handleRemovePair(pair.id)}
-              className="h-9 w-9 text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/30 rounded-xl shrink-0 cursor-pointer"
-              disabled={pairs.length <= 1}
-              title="Hapus pasangan"
-            >
-              <Trash className="h-4 w-4" />
-            </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                onClick={() => handleRemovePair(index)}
+                className="h-10 w-10 text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/30 rounded-xl shrink-0 cursor-pointer"
+                disabled={pairs.length <= 1}
+                aria-label={`Hapus pasangan ke-${index + 1}`}
+                title="Hapus pasangan"
+              >
+                <Trash className="h-4 w-4" />
+              </Button>
+            </div>
           </div>
         ))}
       </div>

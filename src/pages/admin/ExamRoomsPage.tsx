@@ -10,7 +10,6 @@ import { Input } from "../../components/ui/input";
 import FormField from "../../components/forms/FormField";
 import { useExamData } from "../../context/ExamDataContext";
 import { useAuth } from "../../context/AuthContext";
-import { getExamTypeColorClass } from "./ExamsPage";
 import {
   AcademicPeriodBadges,
   AcademicPeriodFilterFields,
@@ -90,10 +89,9 @@ export interface ExamRoomData {
   className?: string;
   room_code?: string;
   token_updated_at?: string; // ISO string from PB
-  status?: "archive" | null;
+  status?: "archive" | "active" | null;
   room_name?: string;
   examTeacherId?: string;
-  examType?: string;
   isDisabled?: boolean;
   subjectName?: string;
   teacherName?: string;
@@ -164,6 +162,21 @@ const ExamRoomsPage = () => {
   const [batchSemester, setBatchSemester] = useState<SemesterType | "">("");
   const [batchGroupInput, setBatchGroupInput] = useState("");
   const [batchKeepExistingGroup, setBatchKeepExistingGroup] = useState(false);
+  const [batchRulesDialogOpen, setBatchRulesDialogOpen] = useState(false);
+  const [batchUpdateSchedule, setBatchUpdateSchedule] = useState(true);
+  const [batchStartTime, setBatchStartTime] = useState("");
+  const [batchEndTime, setBatchEndTime] = useState("");
+  const [batchUpdateDuration, setBatchUpdateDuration] = useState(false);
+  const [batchDuration, setBatchDuration] = useState(90);
+  const [batchMixedDurations, setBatchMixedDurations] = useState<number[]>([]);
+  const [batchUpdateSubmitWindow, setBatchUpdateSubmitWindow] = useState(false);
+  const [batchSubmitWindow, setBatchSubmitWindow] = useState(0);
+  const [batchMixedSubmitWindows, setBatchMixedSubmitWindows] = useState<number[]>([]);
+  const [batchUpdateCheatLimit, setBatchUpdateCheatLimit] = useState(false);
+  const [batchCheatLimit, setBatchCheatLimit] = useState(2);
+  const [batchMixedCheatLimits, setBatchMixedCheatLimits] = useState<number[]>([]);
+  const [batchActivateRooms, setBatchActivateRooms] = useState(false);
+  const [batchHasInactiveOrArchived, setBatchHasInactiveOrArchived] = useState(false);
   const [copiedToken, setCopiedToken] = useState(false);
   const [batchProgress, setBatchProgress] = useState<BatchProgressState>({
     isOpen: false,
@@ -460,7 +473,6 @@ const ExamRoomsPage = () => {
           classId: clsId,
           isDisabled: isOff,
           examTitle: examObj?.title || "...",
-          examType: (examObj as any)?.examType || (examObj as any)?.examtype || "UMUM",
           subjectName: subjectObj?.name || "N/A",
           teacherName: teacherObj?.name || "N/A",
           examTeacherId: eTeacherId,
@@ -971,6 +983,213 @@ const ExamRoomsPage = () => {
     }
   };
 
+  const openBatchRulesModal = () => {
+    const selectedRows = rooms.filter((r) => selectedIds.includes(r.id));
+    const durations = Array.from(new Set(selectedRows.map((r) => Number(r.duration) || 0).filter((d) => d > 0)));
+    const submitWindows = Array.from(new Set(selectedRows.map((r) => Number(r.submit_window) || 0)));
+    const cheatLimits = Array.from(new Set(selectedRows.map((r) => Number(r.cheat_limit) || 0)));
+
+    const startStrings = Array.from(
+      new Set(
+        selectedRows
+          .map((r) => (r.start_time && !isNaN(new Date(r.start_time).getTime()) ? formatLocalDateTime(new Date(r.start_time)) : ""))
+          .filter(Boolean)
+      )
+    );
+    const endStrings = Array.from(
+      new Set(
+        selectedRows
+          .map((r) => (r.end_time && !isNaN(new Date(r.end_time).getTime()) ? formatLocalDateTime(new Date(r.end_time)) : ""))
+          .filter(Boolean)
+      )
+    );
+
+    const now = new Date();
+    const defaultDuration = durations.length === 1 ? durations[0] : (durations[0] || 90);
+    const defaultEnd = new Date(now.getTime() + Math.max(60, defaultDuration) * 60000);
+
+    setBatchStartTime(startStrings.length === 1 ? startStrings[0] : formatLocalDateTime(now));
+    setBatchEndTime(endStrings.length === 1 ? endStrings[0] : formatLocalDateTime(defaultEnd));
+
+    setBatchDuration(defaultDuration);
+    setBatchMixedDurations(durations.length > 1 ? durations : []);
+
+    setBatchSubmitWindow(submitWindows.length === 1 ? submitWindows[0] : 0);
+    setBatchMixedSubmitWindows(submitWindows.length > 1 ? submitWindows : []);
+
+    setBatchCheatLimit(cheatLimits.length === 1 ? cheatLimits[0] : (cheatLimits[0] ?? 2));
+    setBatchMixedCheatLimits(cheatLimits.length > 1 ? cheatLimits : []);
+
+    const hasOff =
+      activeTab === "arsip" ||
+      selectedRows.some((r) => r.status === "archive" || r.isDisabled === true || r.isActive === false);
+    setBatchHasInactiveOrArchived(hasOff);
+    setBatchActivateRooms(hasOff);
+
+    setBatchUpdateSchedule(true);
+    setBatchUpdateDuration(false);
+    setBatchUpdateSubmitWindow(false);
+    setBatchUpdateCheatLimit(false);
+    setBatchRulesDialogOpen(true);
+  };
+
+  const applyBatchSchedulePreset = (preset: "2h" | "1700" | "2359" | "duration") => {
+    const now = new Date();
+    if (preset === "duration") {
+      const baseStart = batchStartTime && !isNaN(new Date(batchStartTime).getTime()) ? new Date(batchStartTime) : now;
+      const mins = Math.max(1, Number(batchDuration) || 90);
+      setBatchStartTime(formatLocalDateTime(baseStart));
+      setBatchEndTime(formatLocalDateTime(new Date(baseStart.getTime() + mins * 60000)));
+      return;
+    }
+
+    setBatchStartTime(formatLocalDateTime(now));
+    if (preset === "2h") {
+      setBatchEndTime(formatLocalDateTime(new Date(now.getTime() + 120 * 60000)));
+    } else if (preset === "1700") {
+      const end = new Date(now);
+      end.setHours(17, 0, 0, 0);
+      if (end.getTime() <= now.getTime()) end.setDate(end.getDate() + 1);
+      setBatchEndTime(formatLocalDateTime(end));
+    } else {
+      const end = new Date(now);
+      end.setHours(23, 59, 0, 0);
+      if (end.getTime() <= now.getTime()) end.setDate(end.getDate() + 1);
+      setBatchEndTime(formatLocalDateTime(end));
+    }
+  };
+
+  const handleApplyBatchRules = async () => {
+    if (selectedIds.length === 0 || !pb) return;
+
+    const hasAnyAction =
+      batchUpdateSchedule ||
+      batchUpdateDuration ||
+      batchUpdateSubmitWindow ||
+      batchUpdateCheatLimit ||
+      batchActivateRooms;
+
+    if (!hasAnyAction) {
+      showAlert("Peringatan", "Pilih minimal satu pengaturan yang ingin diperbarui.", "warning");
+      return;
+    }
+
+    if (batchUpdateSchedule) {
+      const startMs = new Date(batchStartTime).getTime();
+      const endMs = new Date(batchEndTime).getTime();
+      if (!batchStartTime || !batchEndTime || isNaN(startMs) || isNaN(endMs)) {
+        showAlert("Gagal", "Waktu mulai dan waktu berakhir harus diisi dengan format yang valid.", "danger");
+        return;
+      }
+      if (endMs <= startMs) {
+        showAlert("Gagal", "Waktu berakhir harus lebih lambat daripada waktu mulai.", "danger");
+        return;
+      }
+    }
+
+    if (batchUpdateDuration && (!batchDuration || batchDuration < 1)) {
+      showAlert("Gagal", "Durasi ujian minimal 1 menit.", "danger");
+      return;
+    }
+
+    if (batchUpdateSubmitWindow && batchSubmitWindow < 0) {
+      showAlert("Gagal", "Menit kumpul dibuka tidak boleh bernilai negatif.", "danger");
+      return;
+    }
+
+    if (batchUpdateCheatLimit && batchCheatLimit < 0) {
+      showAlert("Gagal", "Toleransi cheat tidak boleh bernilai negatif.", "danger");
+      return;
+    }
+
+    const updatePayload: Record<string, any> = {};
+    const localPatch: Partial<ExamRoomData> = {};
+
+    if (batchUpdateSchedule) {
+      const startIso = new Date(batchStartTime).toISOString();
+      const endIso = new Date(batchEndTime).toISOString();
+      updatePayload.startTime = startIso;
+      updatePayload.start_time = startIso;
+      updatePayload.endTime = endIso;
+      updatePayload.end_time = endIso;
+      localPatch.start_time = startIso;
+      localPatch.end_time = endIso;
+    }
+
+    if (batchUpdateDuration) {
+      const dur = Math.max(1, Number(batchDuration));
+      updatePayload.duration = dur;
+      localPatch.duration = dur;
+    }
+
+    if (batchUpdateSubmitWindow) {
+      const sw = Math.max(0, Number(batchSubmitWindow) || 0);
+      updatePayload.submit_window = sw;
+      localPatch.submit_window = sw;
+    }
+
+    if (batchUpdateCheatLimit) {
+      const cl = Math.max(0, Number(batchCheatLimit) || 0);
+      updatePayload.cheat_limit = cl;
+      localPatch.cheat_limit = cl;
+    }
+
+    if (batchActivateRooms) {
+      updatePayload.isActive = true;
+      updatePayload.isDisabled = false;
+      updatePayload.status = "active";
+      localPatch.isActive = true;
+      localPatch.isDisabled = false;
+      localPatch.status = "active";
+    }
+
+    setBatchRulesDialogOpen(false);
+    setBatchProgress({
+      isOpen: true,
+      total: selectedIds.length,
+      current: 0,
+      message: "Memperbarui jadwal dan aturan ruang ujian...",
+      title: "Atur Jadwal & Aturan Massal",
+    });
+
+    try {
+      for (let i = 0; i < selectedIds.length; i++) {
+        await pb.collection("exam_rooms").update(selectedIds[i], updatePayload);
+        setBatchProgress((prev) => ({
+          ...prev,
+          current: i + 1,
+          message: `Memperbarui ruang ujian (${i + 1}/${selectedIds.length})`,
+        }));
+      }
+
+      if (batchActivateRooms && activeTab === "arsip") {
+        await fetchRooms();
+      } else {
+        setRooms((prev) =>
+          prev.map((r) => (selectedIds.includes(r.id) ? { ...r, ...localPatch } : r))
+        );
+      }
+
+      const activeParts: string[] = [];
+      if (batchUpdateSchedule) activeParts.push("jadwal");
+      if (batchUpdateDuration) activeParts.push("durasi");
+      if (batchUpdateSubmitWindow) activeParts.push("kumpul ke");
+      if (batchUpdateCheatLimit) activeParts.push("toleransi cheat");
+      if (batchActivateRooms) activeParts.push("status aktif");
+
+      showAlert(
+        "Berhasil",
+        `${selectedIds.length} ruang ujian berhasil diperbarui (${activeParts.join(", ")}).`,
+        "success"
+      );
+      setSelectedIds([]);
+    } catch (e: any) {
+      showAlert("Gagal", e.message || "Gagal memperbarui jadwal dan aturan massal.", "danger");
+    } finally {
+      setBatchProgress((prev) => ({ ...prev, isOpen: false }));
+    }
+  };
+
   const [handleSubmit, isSubmitting] = useAsyncAction(async (e: React.FormEvent) => {
     e.preventDefault();
     if (!formValues.examId) {
@@ -1377,9 +1596,9 @@ const ExamRoomsPage = () => {
                       <BookOpen className="w-3.5 h-3.5 text-emerald-400" />
                       Paket Bank Soal Terhubung
                     </span>
-                    {room.examType && (
+                    {(room.group_name || room.examGroupName) && (
                       <span className="px-1.5 py-0.2 rounded-full text-[10px] font-mono bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
-                        {room.examType}
+                        {room.group_name || room.examGroupName}
                       </span>
                     )}
                   </div>
@@ -1925,10 +2144,18 @@ const ExamRoomsPage = () => {
                     <button
                       type="button"
                       onClick={openBatchPeriodModal}
-                      className="px-2 py-1 rounded bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 text-emerald-700 dark:text-emerald-400 font-medium hover:bg-emerald-50 dark:hover:bg-emerald-950/40 text-[11px] transition-colors cursor-pointer flex items-center gap-1"
+                      className="px-2 py-1 rounded bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 text-emerald-700 dark:text-emerald-400 font-medium hover:bg-emerald-50 dark:hover:bg-emerald-950/40 text-[11px] transition-colors cursor-pointer flex items-center gap-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
                     >
                       <Calendar className="h-3 w-3" />
                       <span>Atur Periode &amp; Group</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={openBatchRulesModal}
+                      className="px-2 py-1 rounded bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 text-emerald-700 dark:text-emerald-400 font-medium hover:bg-emerald-50 dark:hover:bg-emerald-950/40 text-[11px] transition-colors cursor-pointer flex items-center gap-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+                    >
+                      <Clock className="h-3 w-3" />
+                      <span>Atur Jadwal &amp; Aturan</span>
                     </button>
                     {activeTab === "aktif" ? (
                       <>
@@ -2397,9 +2624,6 @@ const ExamRoomsPage = () => {
                         <div className="flex items-start justify-between gap-2">
                           <span className={cn("text-xs font-semibold leading-snug line-clamp-2", selected ? "text-emerald-700 dark:text-emerald-400" : "text-neutral-800 dark:text-neutral-200")}>
                             {e.title}
-                          </span>
-                          <span className="px-1.5 py-0.5 rounded text-[9px] font-mono font-medium uppercase tracking-wider bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-400 border border-neutral-200/60 dark:border-neutral-700/60 shrink-0">
-                            {e.examType || "PAS"}
                           </span>
                         </div>
 
@@ -2988,6 +3212,321 @@ const ExamRoomsPage = () => {
             />
             <span className="text-xs text-neutral-700 dark:text-neutral-300 leading-snug">
               Pertahankan nama group masing-masing ruang ujian (hanya perbarui Tahun Ajaran dan Semester).
+            </span>
+          </label>
+        </div>
+      </NeonModal>
+
+      {/* Modal Atur Jadwal & Aturan Massal */}
+      <NeonModal
+        isOpen={batchRulesDialogOpen}
+        onClose={() => setBatchRulesDialogOpen(false)}
+        title="Atur Jadwal & Aturan Massal"
+        subtitle={`Mengubah ${selectedIds.length} ruang ujian terpilih. Target kelas, bank soal, nama ruang, dan jawaban peserta sebelumnya tetap dipertahankan.`}
+        icon={Clock}
+        size="md"
+        footer={
+          <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-between gap-2.5 w-full">
+            <span className="text-xs text-neutral-600 dark:text-neutral-300 text-center sm:text-left">
+              {(() => {
+                const count =
+                  (batchUpdateSchedule ? 1 : 0) +
+                  (batchUpdateDuration ? 1 : 0) +
+                  (batchUpdateSubmitWindow ? 1 : 0) +
+                  (batchUpdateCheatLimit ? 1 : 0) +
+                  (batchActivateRooms ? 1 : 0);
+                return count > 0
+                  ? `${count} bagian akan diterapkan`
+                  : "Centang minimal 1 bagian di atas";
+              })()}
+            </span>
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <NeonButton
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={() => setBatchRulesDialogOpen(false)}
+              >
+                Batal
+              </NeonButton>
+              <NeonButton
+                type="button"
+                variant="primary"
+                color="brand"
+                size="sm"
+                onClick={handleApplyBatchRules}
+                disabled={
+                  !batchUpdateSchedule &&
+                  !batchUpdateDuration &&
+                  !batchUpdateSubmitWindow &&
+                  !batchUpdateCheatLimit &&
+                  !batchActivateRooms
+                }
+              >
+                Terapkan ke {selectedIds.length} Ruang
+              </NeonButton>
+            </div>
+          </div>
+        }
+      >
+        <div className="space-y-3">
+          {/* 1. Jadwal Pelaksanaan */}
+          <div
+            className={cn(
+              "rounded-xl border p-3.5 transition-colors",
+              batchUpdateSchedule
+                ? "border-emerald-500/40 bg-emerald-50/40 dark:bg-emerald-950/15"
+                : "border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900/40"
+            )}
+          >
+            <label className="flex items-center justify-between gap-2 cursor-pointer select-none">
+              <span className="flex items-center gap-2.5 text-xs font-semibold text-neutral-900 dark:text-neutral-100">
+                <input
+                  type="checkbox"
+                  checked={batchUpdateSchedule}
+                  onChange={(e) => setBatchUpdateSchedule(e.target.checked)}
+                  className="h-4 w-4 rounded border-neutral-300 dark:border-neutral-700 text-emerald-600 focus-visible:ring-emerald-500"
+                />
+                <Calendar className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                <span>Ubah Jadwal Pelaksanaan</span>
+              </span>
+              <span className="text-[11px] font-medium text-neutral-600 dark:text-neutral-400">
+                {batchUpdateSchedule ? "Akan diperbarui" : "Tetap"}
+              </span>
+            </label>
+
+            {batchUpdateSchedule && (
+              <div className="mt-3 pt-3 border-t border-neutral-200/80 dark:border-neutral-800 space-y-2.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div>
+                    <label
+                      htmlFor="batch-start-time"
+                      className="block text-[11px] font-medium text-neutral-700 dark:text-neutral-300 mb-1"
+                    >
+                      Waktu Mulai
+                    </label>
+                    <Input
+                      id="batch-start-time"
+                      type="datetime-local"
+                      value={batchStartTime}
+                      onChange={(e) => setBatchStartTime(e.target.value)}
+                      className="h-9 text-xs font-mono rounded-lg bg-white dark:bg-neutral-900 border-neutral-300 dark:border-neutral-700 focus-visible:ring-2 focus-visible:ring-emerald-500"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="batch-end-time"
+                      className="block text-[11px] font-medium text-neutral-700 dark:text-neutral-300 mb-1"
+                    >
+                      Waktu Berakhir (Batas Akses)
+                    </label>
+                    <Input
+                      id="batch-end-time"
+                      type="datetime-local"
+                      value={batchEndTime}
+                      onChange={(e) => setBatchEndTime(e.target.value)}
+                      className="h-9 text-xs font-mono rounded-lg bg-white dark:bg-neutral-900 border-neutral-300 dark:border-neutral-700 focus-visible:ring-2 focus-visible:ring-emerald-500"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 sm:gap-1.5">
+                  <span className="text-[11px] font-medium text-neutral-600 dark:text-neutral-400 mr-0.5">
+                    Cepat (Susulan):
+                  </span>
+                  {[
+                    { id: "2h" as const, label: "Skrg (+2 Jam)" },
+                    { id: "1700" as const, label: "Skrg - 17:00" },
+                    { id: "2359" as const, label: "Skrg - 23:59" },
+                    { id: "duration" as const, label: `Ikuti Durasi (+${batchDuration || 90}m)` },
+                  ].map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => applyBatchSchedulePreset(p.id)}
+                      className="min-h-[38px] sm:min-h-[30px] px-2.5 py-1 rounded-md text-[11px] font-medium bg-white dark:bg-neutral-800 hover:bg-neutral-100 dark:hover:bg-neutral-700 text-neutral-700 dark:text-neutral-200 border border-neutral-300 dark:border-neutral-700 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+                    >
+                      {p.label}
+                    </button>
+                  ))}
+                </div>
+
+                <p className="text-[11px] text-neutral-600 dark:text-neutral-300 leading-relaxed">
+                  Jendela waktu boleh dibuka panjang untuk sesi susulan. Timer tiap peserta tetap mengikuti Durasi masing-masing ruangan.
+                </p>
+              </div>
+            )}
+          </div>
+
+          {/* 2. Durasi, Kumpul Dibuka & Toleransi Cheat */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            {/* Durasi */}
+            <div
+              className={cn(
+                "rounded-xl border p-3 transition-colors",
+                batchUpdateDuration
+                  ? "border-emerald-500/40 bg-emerald-50/40 dark:bg-emerald-950/15"
+                  : "border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900/40"
+              )}
+            >
+              <label className="flex items-start gap-2 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={batchUpdateDuration}
+                  onChange={(e) => setBatchUpdateDuration(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 rounded border-neutral-300 dark:border-neutral-700 text-emerald-600 focus-visible:ring-emerald-500"
+                />
+                <span className="text-xs font-semibold text-neutral-900 dark:text-neutral-100 leading-tight">
+                  Durasi (Menit)
+                </span>
+              </label>
+
+              {batchUpdateDuration ? (
+                <div className="mt-2.5">
+                  <Input
+                    type="number"
+                    min={1}
+                    aria-label="Durasi baru dalam menit"
+                    value={batchDuration || ""}
+                    onChange={(e) => setBatchDuration(e.target.value === "" ? 0 : parseInt(e.target.value, 10) || 0)}
+                    className="h-9 text-xs font-mono rounded-lg bg-white dark:bg-neutral-900 border-neutral-300 dark:border-neutral-700 focus-visible:ring-2 focus-visible:ring-emerald-500"
+                  />
+                  {batchMixedDurations.length > 1 && (
+                    <p className="text-[11px] text-amber-700 dark:text-amber-400 mt-1 leading-tight">
+                      Saat ini beragam ({batchMixedDurations.join(", ")}m)
+                    </p>
+                  )}
+                </div>
+              ) : (
+                <p className="mt-2 text-[11px] text-neutral-600 dark:text-neutral-400 leading-snug">
+                  {batchMixedDurations.length > 1
+                    ? `Tetap beragam (${batchMixedDurations.slice(0, 3).join(", ")}m)`
+                    : `Tetap ${batchDuration} menit`}
+                </p>
+              )}
+            </div>
+
+            {/* Kumpul Dibuka */}
+            <div
+              className={cn(
+                "rounded-xl border p-3 transition-colors",
+                batchUpdateSubmitWindow
+                  ? "border-emerald-500/40 bg-emerald-50/40 dark:bg-emerald-950/15"
+                  : "border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900/40"
+              )}
+            >
+              <label className="flex items-start gap-2 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={batchUpdateSubmitWindow}
+                  onChange={(e) => setBatchUpdateSubmitWindow(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 rounded border-neutral-300 dark:border-neutral-700 text-emerald-600 focus-visible:ring-emerald-500"
+                />
+                <span className="text-xs font-semibold text-neutral-900 dark:text-neutral-100 leading-tight">
+                  Kumpul Dibuka
+                </span>
+              </label>
+
+              {batchUpdateSubmitWindow ? (
+                <div className="mt-2.5 space-y-1.5">
+                  <Input
+                    type="number"
+                    min={0}
+                    aria-label="Menit kumpul dibuka"
+                    placeholder="0 = Bebas"
+                    value={batchSubmitWindow === 0 ? "0" : batchSubmitWindow || ""}
+                    onChange={(e) => setBatchSubmitWindow(e.target.value === "" ? 0 : Math.max(0, parseInt(e.target.value, 10) || 0))}
+                    className="h-9 text-xs font-mono rounded-lg bg-white dark:bg-neutral-900 border-neutral-300 dark:border-neutral-700 focus-visible:ring-2 focus-visible:ring-emerald-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setBatchSubmitWindow(0)}
+                    className="w-full min-h-[38px] sm:min-h-[30px] py-1 px-2 rounded-md text-[11px] font-medium bg-white dark:bg-neutral-800 hover:bg-neutral-100 dark:hover:bg-neutral-700 text-neutral-700 dark:text-neutral-200 border border-neutral-300 dark:border-neutral-700 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+                  >
+                    Set 0 (Kumpul Kapan Saja)
+                  </button>
+                </div>
+              ) : (
+                <p className="mt-2 text-[11px] text-neutral-600 dark:text-neutral-400 leading-snug">
+                  {batchMixedSubmitWindows.length > 1
+                    ? "Tetap beragam per ruang"
+                    : batchSubmitWindow > 0
+                      ? `Tetap menit ke-${batchSubmitWindow}`
+                      : "Tetap bebas (0)"}
+                </p>
+              )}
+            </div>
+
+            {/* Toleransi Cheat */}
+            <div
+              className={cn(
+                "rounded-xl border p-3 transition-colors",
+                batchUpdateCheatLimit
+                  ? "border-emerald-500/40 bg-emerald-50/40 dark:bg-emerald-950/15"
+                  : "border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900/40"
+              )}
+            >
+              <label className="flex items-start gap-2 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={batchUpdateCheatLimit}
+                  onChange={(e) => setBatchUpdateCheatLimit(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 rounded border-neutral-300 dark:border-neutral-700 text-emerald-600 focus-visible:ring-emerald-500"
+                />
+                <span className="text-xs font-semibold text-neutral-900 dark:text-neutral-100 leading-tight">
+                  Toleransi Cheat
+                </span>
+              </label>
+
+              {batchUpdateCheatLimit ? (
+                <div className="mt-2.5">
+                  <Input
+                    type="number"
+                    min={0}
+                    aria-label="Toleransi cheat keluar aplikasi"
+                    value={batchCheatLimit === 0 ? "0" : batchCheatLimit || ""}
+                    onChange={(e) => setBatchCheatLimit(e.target.value === "" ? 0 : Math.max(0, parseInt(e.target.value, 10) || 0))}
+                    className="h-9 text-xs font-mono rounded-lg bg-white dark:bg-neutral-900 border-neutral-300 dark:border-neutral-700 focus-visible:ring-2 focus-visible:ring-emerald-500"
+                  />
+                  <p className="text-[11px] text-neutral-600 dark:text-neutral-400 mt-1 leading-tight">
+                    x keluar aplikasi
+                  </p>
+                </div>
+              ) : (
+                <p className="mt-2 text-[11px] text-neutral-600 dark:text-neutral-400 leading-snug">
+                  {batchMixedCheatLimits.length > 1
+                    ? "Tetap beragam per ruang"
+                    : `Tetap ${batchCheatLimit}x keluar`}
+                </p>
+              )}
+            </div>
+          </div>
+
+          {/* 3. Opsi Aktifkan / Pulihkan dari Arsip */}
+          <label
+            className={cn(
+              "flex items-start gap-2.5 p-3 rounded-xl border cursor-pointer select-none transition-colors",
+              batchActivateRooms
+                ? "border-emerald-500/40 bg-emerald-50/40 dark:bg-emerald-950/15"
+                : "border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-neutral-900/50"
+            )}
+          >
+            <input
+              type="checkbox"
+              checked={batchActivateRooms}
+              onChange={(e) => setBatchActivateRooms(e.target.checked)}
+              className="mt-0.5 h-4 w-4 rounded border-neutral-300 dark:border-neutral-700 text-emerald-600 focus-visible:ring-emerald-500"
+            />
+            <span className="text-xs text-neutral-800 dark:text-neutral-200 leading-snug">
+              <span className="font-semibold flex items-center gap-1.5">
+                <Power className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                Aktifkan &amp; pulihkan ruang ujian terpilih
+              </span>
+              <span className="block text-[11px] text-neutral-600 dark:text-neutral-400 mt-0.5">
+                {batchHasInactiveOrArchived
+                  ? "Terdeteksi ada ruang berstatus nonaktif atau arsip. Centang agar peserta susulan bisa masuk kembali."
+                  : "Opsional: memastikan seluruh ruang terpilih berstatus aktif dan siap diakses siswa."}
+              </span>
             </span>
           </label>
         </div>

@@ -111,34 +111,6 @@ export interface ExamData {
   is_mgmp_shared?: boolean;
 }
 
-export const getExamTypeColorClass = (type: string) => {
-  switch (type) {
-    case "Latihan":
-    case "Latihan Biasa":
-      return "bg-neutral-100 border-neutral-200 text-neutral-700 dark:bg-neutral-800 dark:border-neutral-700 dark:text-neutral-300";
-    case "Ulangan":
-    case "Ulangan Harian":
-      return "bg-emerald-500/10 border-emerald-500/20 text-emerald-700 dark:text-emerald-400";
-    case "PTS":
-    case "Ujian Tengah Semester (PTS)":
-      return "bg-amber-500/10 border-amber-500/20 text-amber-700 dark:text-amber-400";
-    case "PAS":
-    case "Ujian Akhir Semester (PAS / PAT)":
-      return "bg-rose-500/10 border-rose-500/20 text-rose-700 dark:text-rose-400";
-    case "US":
-    case "Ujian Sekolah (US)":
-      return "bg-indigo-500/10 border-indigo-500/20 text-indigo-700 dark:text-indigo-400";
-    case "Tryout":
-      return "bg-purple-500/10 border-purple-500/20 text-purple-700 dark:text-purple-400";
-    case "Tugas Terstruktur":
-      return "bg-sky-500/10 border-sky-500/20 text-sky-700 dark:text-sky-400";
-    case "Ujian Praktik":
-      return "bg-teal-500/10 border-teal-500/20 text-teal-700 dark:text-teal-400";
-    default:
-      return "bg-neutral-100 border-neutral-200 text-neutral-700 dark:bg-neutral-800 dark:border-neutral-700 dark:text-neutral-300";
-  }
-};
-
 const forceSmallImage = (imgTag: string, physW: number, physH: number): string => {
   let cleaned = imgTag
     .replace(/\bwidth\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
@@ -404,7 +376,6 @@ const ExamsPage = () => {
     title: "",
     subjectId: "",
     teacherId: "",
-    examType: "Latihan",
     academic_year: "",
     semester: "" as SemesterType | "",
     group_name: "",
@@ -426,7 +397,6 @@ const ExamsPage = () => {
     }
   }, [role]);
   const [subjectFilter, setSubjectFilter] = useState("all");
-  const [typeFilter, setTypeFilter] = useState("all");
   const [groupFilter, setGroupFilter] = useState("all");
   const [yearFilter, setYearFilter] = useState<AcademicYearFilterValue>("all");
   const [semesterFilter, setSemesterFilter] = useState<SemesterFilterValue>("all");
@@ -467,7 +437,6 @@ const ExamsPage = () => {
     setLastSelectedIndex(null);
     setSearchQuery("");
     setSubjectFilter("all");
-    setTypeFilter("all");
     setGroupFilter("all");
     setYearFilter("all");
     setSemesterFilter("all");
@@ -663,10 +632,6 @@ const ExamsPage = () => {
       if (subjectFilter !== "all" && exam.subjectId !== subjectFilter) {
         return false;
       }
-      if (typeFilter !== "all") {
-        const t = exam.examType || "Latihan";
-        if (t !== typeFilter) return false;
-      }
       if (!matchesPeriodAndGroupFilter(exam, yearFilter, semesterFilter, groupFilter, managedExamGroups)) {
         return false;
       }
@@ -675,7 +640,6 @@ const ExamsPage = () => {
         const subject = subjects.find((s: any) => s.id === exam.subjectId)?.name?.toLowerCase() || "";
         const teacher = teachers.find((t: any) => t.id === exam.teacherId)?.name?.toLowerCase() || "";
         const title = (exam.title || "").toLowerCase();
-        const examType = (exam.examType || "").toLowerCase();
         const resolved = resolveAcademicPeriod(exam, managedExamGroups);
         const groupName = resolved.structuredGroup.toLowerCase();
         const yearStr = resolved.academicYear.toLowerCase();
@@ -684,7 +648,6 @@ const ExamsPage = () => {
           !title.includes(q) &&
           !subject.includes(q) &&
           !teacher.includes(q) &&
-          !examType.includes(q) &&
           !groupName.includes(q) &&
           !yearStr.includes(q) &&
           !semStr.includes(q)
@@ -694,7 +657,7 @@ const ExamsPage = () => {
       }
       return true;
     });
-  }, [tabExams, role, ownerFilter, isRealOwner, isMgmpExam, subjectFilter, typeFilter, yearFilter, semesterFilter, groupFilter, searchQuery, subjects, teachers, managedExamGroups]);
+  }, [tabExams, role, ownerFilter, isRealOwner, isMgmpExam, subjectFilter, yearFilter, semesterFilter, groupFilter, searchQuery, subjects, teachers, managedExamGroups]);
 
   const filteredExams = displayExams;
 
@@ -785,7 +748,7 @@ const ExamsPage = () => {
         // Handle possible lowercase field names from PocketBase
         const sId = exam.subjectId || (exam as any).subjectid;
         const tId = exam.teacherId || (exam as any).teacherid;
-        const type = exam.examType || (exam as any).examtype || "Latihan";
+        const type = exam.examType || (exam as any).examtype || "";
         const isMgmpShared = Boolean(exam.is_mgmp_shared ?? (exam as any).is_mgmp_shared);
 
         const subjectObj = exam.expand?.subjectId || subjects.find((s: any) => s.id === sId);
@@ -1170,7 +1133,6 @@ const ExamsPage = () => {
       title: "",
       subjectId: defaultSubjectId,
       teacherId: role === "admin" ? "" : (teacherId || user?.id || ""),
-      examType: "Latihan",
       academic_year: activeAcademicYear,
       semester: activeSemester,
       group_name: "",
@@ -1192,7 +1154,6 @@ const ExamsPage = () => {
       title: targetTitle,
       subjectId: exam.subjectId,
       teacherId: newTeacherId,
-      examType: exam.examType || "Latihan",
       academic_year: target?.academic_year ?? (fallbackResolved.academicYear || activeAcademicYear),
       semester: target?.semester ?? (fallbackResolved.semester || activeSemester),
       group_name: target?.group_name ?? fallbackResolved.structuredGroup,
@@ -1239,7 +1200,6 @@ const ExamsPage = () => {
       title: exam.title,
       subjectId: exam.subjectId,
       teacherId: exam.teacherId || "",
-      examType: exam.examType || "Latihan",
       academic_year: resolved.academicYear,
       semester: resolved.semester,
       group_name: resolved.structuredGroup,
@@ -1874,9 +1834,6 @@ const ExamsPage = () => {
               >
                 {exam.title}
               </span>
-              <span className={cn("px-2 py-0.5 rounded-full text-[10px] font-semibold border shrink-0", getExamTypeColorClass(exam.examType || "Latihan"))}>
-                {exam.examType || "Latihan"}
-              </span>
 
               {/* Tampilkan badge HANYA jika soal rekan MGMP, untuk soal milik sendiri TIDAK perlu badge */}
               {role !== "admin" && !isRealOwner(exam) && (
@@ -2261,12 +2218,10 @@ const ExamsPage = () => {
                       (semesterFilter !== "all" ? 1 : 0) +
                       (groupFilter !== "all" ? 1 : 0) +
                       (subjectFilter !== "all" ? 1 : 0) +
-                      (typeFilter !== "all" ? 1 : 0) +
                       (role !== "admin" && ownerFilter !== "mine" ? 1 : 0)
                     }
                     onReset={() => {
                       setSubjectFilter("all");
-                      setTypeFilter("all");
                       setGroupFilter("all");
                       setYearFilter("all");
                       setSemesterFilter("all");
@@ -2309,22 +2264,6 @@ const ExamsPage = () => {
                         {(role === "admin" ? subjects : teacherAssignedSubjects).map((s: any) => (
                           <option key={s.id} value={s.id}>{s.name}</option>
                         ))}
-                      </NeonFilterSelect>
-                    </NeonFilterField>
-
-                    {/* Type filter */}
-                    <NeonFilterField label="Jenis Ujian">
-                      <NeonFilterSelect
-                        value={typeFilter}
-                        onChange={(e) => setTypeFilter(e.target.value)}
-                      >
-                        <option value="all">Semua Jenis Ujian</option>
-                        <option value="Latihan">Latihan Biasa</option>
-                        <option value="Ulangan">Ulangan Harian</option>
-                        <option value="PTS">Ujian Tengah Semester (PTS)</option>
-                        <option value="PAS">Ujian Akhir Semester (PAS / PAT)</option>
-                        <option value="US">Ujian Sekolah (US)</option>
-                        <option value="Tryout">Tryout</option>
                       </NeonFilterSelect>
                     </NeonFilterField>
 
@@ -2463,13 +2402,6 @@ const ExamsPage = () => {
                     <div className="font-semibold text-neutral-900 dark:text-neutral-100 leading-snug">
                       {inspectedExam.title}
                     </div>
-                    {inspectedExam.examType && (
-                      <div className="mt-1">
-                        <span className={cn("px-2 py-0.5 rounded-full text-[10px] font-semibold border", getExamTypeColorClass(inspectedExam.examType))}>
-                          {inspectedExam.examType}
-                        </span>
-                      </div>
-                    )}
                   </InspectorField>
 
                   <InspectorGrid>
@@ -2696,33 +2628,8 @@ const ExamsPage = () => {
                 />
               </div>
 
-              {/* Grid 2 Kolom: Jenis Evaluasi & Mata Pelajaran */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                {/* Jenis Bank Soal */}
-                <div className="space-y-1.5">
-                  <label htmlFor="exam-type-select" className="text-xs font-semibold text-neutral-800 dark:text-neutral-200 flex items-center gap-1.5">
-                    Jenis Evaluasi
-                    <span className="text-rose-500 font-bold">*</span>
-                  </label>
-                  <div className="relative">
-                    <select
-                      id="exam-type-select"
-                      value={formValues.examType}
-                      onChange={(e) => setFormValues({ ...formValues, examType: e.target.value })}
-                      required
-                      className="w-full h-10 rounded-lg border border-neutral-200 dark:border-neutral-800 bg-neutral-50/50 dark:bg-neutral-900/60 text-xs px-3.5 pr-8 text-neutral-900 dark:text-neutral-100 focus:outline-none focus:ring-1 focus:ring-emerald-500 appearance-none cursor-pointer transition-all"
-                    >
-                      <option value="Latihan">Latihan Biasa</option>
-                      <option value="Ulangan">Ulangan Harian</option>
-                      <option value="PTS">PTS (Tengah Semester)</option>
-                      <option value="PAS">PAS / PAT (Akhir Semester)</option>
-                      <option value="US">Ujian Sekolah (US)</option>
-                      <option value="Tryout">Tryout CBT</option>
-                    </select>
-                    <ChevronDown className="absolute right-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-neutral-400 pointer-events-none" />
-                  </div>
-                </div>
-
+              {/* Mata Pelajaran & Guru Pengampu (Khusus Admin 2 kolom) */}
+              <div className={cn("grid grid-cols-1 gap-3.5", role === "admin" && "sm:grid-cols-2")}>
                 {/* Mata Pelajaran */}
                 <div className="space-y-1.5">
                   <label htmlFor="exam-subject-select" className="text-xs font-semibold text-neutral-800 dark:text-neutral-200 flex items-center gap-1.5">
@@ -2755,32 +2662,32 @@ const ExamsPage = () => {
                     </p>
                   )}
                 </div>
-              </div>
 
-              {/* Guru Pengampu (Khusus Admin) */}
-              {role === "admin" && (
-                <div className="space-y-1.5">
-                  <label htmlFor="exam-teacher-select" className="text-xs font-semibold text-neutral-800 dark:text-neutral-200 flex items-center gap-1.5">
-                    {terminology.teacher} Pengampu
-                    <span className="text-rose-500 font-bold">*</span>
-                  </label>
-                  <div className="relative">
-                    <select
-                      id="exam-teacher-select"
-                      value={formValues.teacherId}
-                      onChange={(e) => setFormValues({ ...formValues, teacherId: e.target.value })}
-                      required
-                      className="w-full h-10 rounded-lg border border-neutral-200 dark:border-neutral-800 bg-neutral-50/50 dark:bg-neutral-900/60 text-xs px-3.5 pr-8 text-neutral-900 dark:text-neutral-100 focus:outline-none focus:ring-1 focus:ring-emerald-500 appearance-none cursor-pointer transition-all"
-                    >
-                      <option value="">-- Pilih {terminology.teacher} Pengampu --</option>
-                      {teachers.map((t: any) => (
-                        <option key={t.id} value={t.id}>{t.name}</option>
-                      ))}
-                    </select>
-                    <ChevronDown className="absolute right-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-neutral-400 pointer-events-none" />
+                {/* Guru Pengampu (Khusus Admin) */}
+                {role === "admin" && (
+                  <div className="space-y-1.5">
+                    <label htmlFor="exam-teacher-select" className="text-xs font-semibold text-neutral-800 dark:text-neutral-200 flex items-center gap-1.5">
+                      {terminology.teacher} Pengampu
+                      <span className="text-rose-500 font-bold">*</span>
+                    </label>
+                    <div className="relative">
+                      <select
+                        id="exam-teacher-select"
+                        value={formValues.teacherId}
+                        onChange={(e) => setFormValues({ ...formValues, teacherId: e.target.value })}
+                        required
+                        className="w-full h-10 rounded-lg border border-neutral-200 dark:border-neutral-800 bg-neutral-50/50 dark:bg-neutral-900/60 text-xs px-3.5 pr-8 text-neutral-900 dark:text-neutral-100 focus:outline-none focus:ring-1 focus:ring-emerald-500 appearance-none cursor-pointer transition-all"
+                      >
+                        <option value="">-- Pilih {terminology.teacher} Pengampu --</option>
+                        {teachers.map((t: any) => (
+                          <option key={t.id} value={t.id}>{t.name}</option>
+                        ))}
+                      </select>
+                      <ChevronDown className="absolute right-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-neutral-400 pointer-events-none" />
+                    </div>
                   </div>
-                </div>
-              )}
+                )}
+              </div>
 
               {/* Kolaborasi MGMP Se-Mapel Switch */}
               <div className="rounded-xl border border-neutral-200/90 dark:border-neutral-800 bg-neutral-50/60 dark:bg-neutral-900/40 p-3.5 space-y-2">

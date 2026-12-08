@@ -30,7 +30,6 @@ export interface ExamRoomData {
   status?: "archive" | null;
   room_name?: string;
   examTeacherId?: string;
-  examType?: string;
   isDisabled?: boolean;
   subjectName?: string;
   teacherName?: string;

@@ -70,6 +70,8 @@ import {
 import { QuestionPreviewDialog } from "./questions/dialogs/QuestionPreviewDialog";
 import { MathText } from "../../components/ui/MathText";
 import { sanitizeChoiceContent, cleanDeltaForChoice } from "../../lib/sanitizeChoice";
+import { sanitizeQuestionHtml, sanitizePlainText } from "../../lib/sanitizeHtml";
+import { invalidateQuestionsCache } from "./QuestionsPage";
 import { useExamData } from "../../context/ExamDataContext";
 import { useAuth } from "../../context/AuthContext";
 import { useTenant } from "../../context/TenantContext";
@@ -184,7 +186,7 @@ const QuestionFormPage = () => {
     pairs: Array<{ id: string; left: string; right: string }>;
     answerKey: string;
     items: Array<{ id: string; text: string; imageUrl?: string }>;
-    statements?: Array<{ id: string; text: string; answer: "benar" | "salah" }>;
+    statements?: Array<{ id: string; text: string; imageUrl?: string; answer: "benar" | "salah" }>;
     matrixColumns: Array<{ id: string; text: string }>;
     matrixStatements: Array<{ id: string; text: string; answer: string }>;
     klasifikasiCategories: Array<{ id: string; text: string }>;
@@ -258,6 +260,7 @@ const QuestionFormPage = () => {
   const [questionFile, setQuestionFile] = useState<File | null>(null);
   const [hotspotFile, setHotspotFile] = useState<File | null>(null);
   const [choiceFiles, setChoiceFiles] = useState<Record<string, File | null>>({});
+  const [statementFiles, setStatementFiles] = useState<Record<string, File | null>>({});
 
   const [coverSizeInfo, setCoverSizeInfo] = useState<string>("");
   const [choicesSizeInfo, setChoicesSizeInfo] = useState<Record<string, string>>({});
@@ -274,12 +277,13 @@ const QuestionFormPage = () => {
   const [isGalleryOpen, setIsGalleryOpen] = useState(false);
   const [galleryGroups, setGalleryGroups] = useState<{ title: string; images: string[] }[]>([]);
   const [galleryTarget, setGalleryTarget] = useState<{
-    type: "cover" | "choice" | "batch" | "quill" | "hotspot";
+    type: "cover" | "choice" | "statement" | "batch" | "quill" | "hotspot";
     letter?: string;
+    statementId?: string;
     index?: number;
     quillInstance?: any;
     quillIndex?: number;
-    field?: "text" | "groupText" | "choice";
+    field?: "text" | "groupText" | "choice" | "statement";
   } | null>(null);
 
   // AI Import State
@@ -342,15 +346,27 @@ const QuestionFormPage = () => {
           extractHtmlImages(q.text, uploaderName);
 
           if (q.options) {
+            if (Array.isArray(q.options.statements)) {
+              q.options.statements.forEach((st: any) => {
+                if (st?.imageUrl) userGroups[uploaderName].add(st.imageUrl);
+                extractHtmlImages(st?.text, uploaderName);
+              });
+            }
             Object.values(q.options).forEach((c: any) => {
-              if (c.imageUrl) userGroups[uploaderName].add(c.imageUrl);
-              extractHtmlImages(c.text, uploaderName);
+              if (c?.imageUrl) userGroups[uploaderName].add(c.imageUrl);
+              extractHtmlImages(c?.text, uploaderName);
             });
           }
           if (q.choices) {
             Object.values(q.choices).forEach((c: any) => {
               if (c.imageUrl) userGroups[uploaderName].add(c.imageUrl);
               extractHtmlImages(c.text, uploaderName);
+            });
+          }
+          if (Array.isArray(q.statements)) {
+            q.statements.forEach((st: any) => {
+              if (st?.imageUrl) userGroups[uploaderName].add(st.imageUrl);
+              extractHtmlImages(st?.text, uploaderName);
             });
           }
         });
@@ -382,6 +398,12 @@ const QuestionFormPage = () => {
           extractHtmlImagesLocal(c.text || "", uploaderName);
         });
       }
+      if (Array.isArray(q.statements)) {
+        q.statements.forEach((st) => {
+          if (st?.imageUrl) userGroups[uploaderName].add(st.imageUrl);
+          extractHtmlImagesLocal(st?.text || "", uploaderName);
+        });
+      }
     });
 
     const arr: { title: string; images: string[] }[] = Object.keys(userGroups)
@@ -408,6 +430,15 @@ const QuestionFormPage = () => {
       setChoiceFiles((prev) => ({ ...prev, [letter]: null }));
       setChoicesSizeInfo((prev) => ({ ...prev, [letter]: "(Dari Galeri)" }));
 
+    } else if (galleryTarget.type === "statement" && galleryTarget.statementId) {
+      const sid = galleryTarget.statementId;
+      setFormValues((prev) => ({
+        ...prev,
+        statements: (prev.statements || []).map((st) =>
+          st.id === sid ? { ...st, imageUrl: url } : st
+        ),
+      }));
+      setStatementFiles((prev) => ({ ...prev, [sid]: null }));
     } else if (galleryTarget.type === "hotspot") {
       setFormValues((prev) => ({ ...prev, hotspotImageUrl: url }));
       setHotspotFile(null);
@@ -415,6 +446,7 @@ const QuestionFormPage = () => {
       const q = galleryTarget.quillInstance || (galleryTarget.field === "text" ? quillRef.current?.getEditor() : null);
       const field = galleryTarget.field || "text";
       const letter = galleryTarget.letter;
+      const statementId = galleryTarget.statementId;
 
       if (q) {
         const qLength = q.getLength();
@@ -446,6 +478,9 @@ const QuestionFormPage = () => {
             updatedHtml = insertImageIntoQuestionText(formValues.groupText || "", url);
           } else if (field === "choice" && letter && formValues.choices?.[letter]) {
             updatedHtml = insertImageIntoQuestionText(formValues.choices[letter].text || "", url);
+          } else if (field === "statement" && statementId) {
+            const targetStmt = formValues.statements?.find((st) => st.id === statementId);
+            updatedHtml = insertImageIntoQuestionText(targetStmt?.text || "", url);
           }
         }
 
@@ -453,6 +488,13 @@ const QuestionFormPage = () => {
           setFormValues((prev) => ({ ...prev, groupText: updatedHtml }));
         } else if (field === "choice" && letter) {
           handleChoiceChange(letter, "text", updatedHtml);
+        } else if (field === "statement" && statementId) {
+          setFormValues((prev) => ({
+            ...prev,
+            statements: (prev.statements || []).map((st) =>
+              st.id === statementId ? { ...st, text: updatedHtml } : st
+            ),
+          }));
         } else {
           setFormValues((prev) => ({ ...prev, text: updatedHtml }));
         }
@@ -461,6 +503,13 @@ const QuestionFormPage = () => {
           setFormValues((prev) => ({ ...prev, groupText: insertImageIntoQuestionText(prev.groupText || "", url) }));
         } else if (field === "choice" && letter) {
           handleChoiceChange(letter, "text", insertImageIntoQuestionText(formValues.choices?.[letter]?.text || "", url));
+        } else if (field === "statement" && statementId) {
+          setFormValues((prev) => ({
+            ...prev,
+            statements: (prev.statements || []).map((st) =>
+              st.id === statementId ? { ...st, text: insertImageIntoQuestionText(st.text || "", url) } : st
+            ),
+          }));
         } else {
           setFormValues((prev) => ({ ...prev, text: insertImageIntoQuestionText(prev.text, url) }));
         }
@@ -501,6 +550,15 @@ const QuestionFormPage = () => {
       handleChoiceChange(letter, "imageUrl", "");
       setChoicesSizeInfo((prev) => ({ ...prev, [letter]: `${origSize} -> ${finalSize}` }));
 
+    } else if (galleryTarget.type === "statement" && galleryTarget.statementId) {
+      const sid = galleryTarget.statementId;
+      setStatementFiles((prev) => ({ ...prev, [sid]: fileToUpload }));
+      setFormValues((prev) => ({
+        ...prev,
+        statements: (prev.statements || []).map((st) =>
+          st.id === sid ? { ...st, imageUrl: "" } : st
+        ),
+      }));
     } else if (galleryTarget.type === "hotspot") {
       setHotspotFile(fileToUpload);
       setFormValues((prev) => ({ ...prev, hotspotImageUrl: "" }));
@@ -508,6 +566,7 @@ const QuestionFormPage = () => {
       const q = galleryTarget.quillInstance || (galleryTarget.field === "text" ? quillRef.current?.getEditor() : null);
       const field = galleryTarget.field || "text";
       const letter = galleryTarget.letter;
+      const statementId = galleryTarget.statementId;
 
       const reader = new FileReader();
       reader.readAsDataURL(fileToUpload);
@@ -543,6 +602,9 @@ const QuestionFormPage = () => {
               updatedHtml = insertImageIntoQuestionText(formValues.groupText || "", base64);
             } else if (field === "choice" && letter && formValues.choices?.[letter]) {
               updatedHtml = insertImageIntoQuestionText(formValues.choices[letter].text || "", base64);
+            } else if (field === "statement" && statementId) {
+              const targetStmt = formValues.statements?.find((st) => st.id === statementId);
+              updatedHtml = insertImageIntoQuestionText(targetStmt?.text || "", base64);
             }
           }
 
@@ -550,6 +612,13 @@ const QuestionFormPage = () => {
             setFormValues((prev) => ({ ...prev, groupText: updatedHtml }));
           } else if (field === "choice" && letter) {
             handleChoiceChange(letter, "text", updatedHtml);
+          } else if (field === "statement" && statementId) {
+            setFormValues((prev) => ({
+              ...prev,
+              statements: (prev.statements || []).map((st) =>
+                st.id === statementId ? { ...st, text: updatedHtml } : st
+              ),
+            }));
           } else {
             setFormValues((prev) => ({ ...prev, text: updatedHtml }));
           }
@@ -558,6 +627,13 @@ const QuestionFormPage = () => {
             setFormValues((prev) => ({ ...prev, groupText: insertImageIntoQuestionText(prev.groupText || "", base64) }));
           } else if (field === "choice" && letter) {
             handleChoiceChange(letter, "text", insertImageIntoQuestionText(formValues.choices?.[letter]?.text || "", base64));
+          } else if (field === "statement" && statementId) {
+            setFormValues((prev) => ({
+              ...prev,
+              statements: (prev.statements || []).map((st) =>
+                st.id === statementId ? { ...st, text: insertImageIntoQuestionText(st.text || "", base64) } : st
+              ),
+            }));
           } else {
             setFormValues((prev) => ({ ...prev, text: insertImageIntoQuestionText(prev.text, base64) }));
           }
@@ -680,12 +756,17 @@ const QuestionFormPage = () => {
     const range = quill.getSelection();
     const cursorIndex = range ? range.index : quill.getLength();
 
-    // Deteksi field target berdasarkan placeholder
-    let field: "text" | "groupText" | "choice" = "text";
+    // Deteksi field target berdasarkan container data attribute / placeholder
+    let field: "text" | "groupText" | "choice" | "statement" = "text";
     let letter: string | undefined = undefined;
+    let statementId: string | undefined = undefined;
 
+    const stmtEl = quill.container?.closest?.("[data-statement-id]") as HTMLElement | null;
     const placeholder = (quill.root?.getAttribute("data-placeholder") || "").toLowerCase();
-    if (placeholder.includes("stimulus") || placeholder.includes("literasi")) {
+    if (stmtEl) {
+      field = "statement";
+      statementId = stmtEl.getAttribute("data-statement-id") || undefined;
+    } else if (placeholder.includes("stimulus") || placeholder.includes("literasi")) {
       field = "groupText";
     } else if (placeholder.includes("jawaban opsi")) {
       field = "choice";
@@ -700,7 +781,8 @@ const QuestionFormPage = () => {
       quillInstance: quill,
       quillIndex: cursorIndex,
       field,
-      letter
+      letter,
+      statementId
     });
     setIsPickerOpen(true);
   }, []);
@@ -1050,6 +1132,7 @@ const QuestionFormPage = () => {
     setQuestionFile(null);
     setHotspotFile(null);
     setChoiceFiles({});
+    setStatementFiles({});
     setFormValues({
       text: "",
       type: "pilihan_ganda",
@@ -1104,6 +1187,7 @@ const QuestionFormPage = () => {
     setQuestionFile(null);
     setHotspotFile(null);
     setChoiceFiles({});
+    setStatementFiles({});
     let initialText = wrapTablesForQuill(q.text || "");
     if (q.imageUrl && !initialText.includes(q.imageUrl)) {
       initialText = insertImageIntoQuestionText(initialText, q.imageUrl);
@@ -1125,7 +1209,12 @@ const QuestionFormPage = () => {
       pairs: q.pairs || [{ id: "1", left: "", right: "" }],
       answerKey: q.answerKey || "",
       items: q.items || [{ id: "1", text: "" }],
-      statements: (q.type === "matriks" || q.type === "klasifikasi" ? undefined : (q.statements || (q.options?.statements ? q.options.statements : undefined))) || [
+      statements: (q.type === "matriks" || q.type === "klasifikasi" ? undefined : (q.statements || (q.options?.statements ? q.options.statements : undefined)))?.map((s: any, idx: number) => ({
+        id: String(s?.id || idx + 1),
+        text: s?.text || "",
+        imageUrl: s?.imageUrl || s?.image_url || undefined,
+        answer: (String(s?.answer || "benar").toLowerCase() === "salah" ? "salah" : "benar") as "benar" | "salah",
+      })) || [
         { id: "1", text: "", answer: "benar" },
         { id: "2", text: "", answer: "salah" },
         { id: "3", text: "", answer: "benar" }
@@ -1430,8 +1519,14 @@ const QuestionFormPage = () => {
       }
     } else if (formValues.type === "benar_salah") {
       const statements = formValues.statements || [];
-      if (statements.length < 1 || statements.some(s => !s.text.trim())) {
-        showAlert("Gagal", "Semua pernyataan Benar / Salah harus memiliki teks.", "danger");
+      const hasInvalid = statements.some((s, idx) => {
+        const sid = String(s.id || idx + 1);
+        const plain = sanitizePlainText(s.text || "").trim();
+        const hasImg = !!s.imageUrl || !!statementFiles[sid] || (s.text || "").includes("<img");
+        return !plain && !hasImg;
+      });
+      if (statements.length < 1 || hasInvalid) {
+        showAlert("Gagal", "Semua pernyataan Benar / Salah harus memiliki teks atau gambar.", "danger");
         return;
       }
     } else if (formValues.type === "matriks") {
@@ -1523,7 +1618,7 @@ const QuestionFormPage = () => {
     setIsSavingQuestion(true);
     try {
       let imageUrl = formValues.imageUrl || "";
-      let textToSave = autoDetectLatex(unwrapTablesForStorage(formValues.text));
+      let textToSave = sanitizeQuestionHtml(autoDetectLatex(unwrapTablesForStorage(formValues.text)));
 
       // Jika edit dan user hapus gambar (imageUrl dikosongkan, tidak ada file baru)
       if (dialogMode === "edit" && selectedQuestion?.imageUrl && !imageUrl && !questionFile) {
@@ -1580,7 +1675,7 @@ const QuestionFormPage = () => {
       }
 
       // 3. Scan teks Soal untuk remote & base64 inline images
-      textToSave = await localizeInlineImages(textToSave);
+      textToSave = sanitizeQuestionHtml(await localizeInlineImages(textToSave));
 
       // 3. Upload file Pilihan Manual ke R2
       const updatedChoices = JSON.parse(JSON.stringify(formValues.choices));
@@ -1603,6 +1698,7 @@ const QuestionFormPage = () => {
       // 4. Scan teks Pilihan untuk remote & base64 images
       await Promise.allSettled(Object.keys(updatedChoices).map(async (key) => {
         const choice = updatedChoices[key];
+        if (!choice || typeof choice !== "object") return;
         if (choice.imageUrl) {
           choice.imageUrl = await localizeImage(choice.imageUrl, `choice_manual_${key}`);
         } else if (!choice.imageUrl) {
@@ -1643,22 +1739,91 @@ const QuestionFormPage = () => {
         const correctOnes = Object.keys(updatedChoices).filter(k => updatedChoices[k].isCorrect);
         payload.correctAnswer = correctOnes.join(",");
       } else if (formValues.type === "benar_salah") {
-        const validStatements = (formValues.statements || []).filter(s => s.text.trim());
+        const rawStatements = formValues.statements || [];
+        const oldStatements: any[] = selectedQuestion?.statements || (selectedQuestion as any)?.options?.statements || [];
+        const extractInlineUrls = (html: string) => {
+          if (!html || !html.includes("<img")) return [];
+          const doc = new DOMParser().parseFromString(html, "text/html");
+          return Array.from(doc.querySelectorAll("img"))
+            .map((img) => img.getAttribute("src") || "")
+            .filter((src) => src && !src.startsWith("data:"));
+        };
+
+        const processedStatements = await Promise.all(
+          rawStatements.map(async (s, idx) => {
+            const sid = String(s.id || idx + 1);
+            const oldStmt = oldStatements.find((os: any) => String(os?.id) === sid);
+            const oldImgUrl = oldStmt?.imageUrl || oldStmt?.image_url || "";
+            const file = statementFiles[sid];
+            let stmtImageUrl = s.imageUrl || "";
+
+            if (file) {
+              const fileToUpload = await compressImage(file);
+              if (dialogMode === "edit" && oldImgUrl && !oldImgUrl.startsWith("data:")) {
+                safeDeleteImage(oldImgUrl, pb!, selectedQuestion!.id);
+              }
+              const schoolFolder = school?.slug || "unknown";
+              const res = await uploadInventoryImage(`schools/${schoolFolder}/exams/${examId}`, fileToUpload);
+              stmtImageUrl = res.url;
+            } else if (stmtImageUrl) {
+              stmtImageUrl = await localizeImage(stmtImageUrl, `stmt_manual_${sid}`);
+            }
+
+            if (dialogMode === "edit" && oldImgUrl && !oldImgUrl.startsWith("data:") && oldImgUrl !== stmtImageUrl && !file) {
+              safeDeleteImage(oldImgUrl, pb!, selectedQuestion!.id);
+            }
+
+            let stmtText = sanitizeQuestionHtml(autoDetectLatex(unwrapTablesForStorage(s.text || "")));
+            stmtText = sanitizeQuestionHtml(await localizeInlineImages(stmtText));
+
+            return {
+              id: sid,
+              text: stmtText,
+              ...(stmtImageUrl ? { imageUrl: stmtImageUrl } : {}),
+              answer: (s.answer === "salah" ? "salah" : "benar") as "benar" | "salah",
+            };
+          })
+        );
+
+        if (dialogMode === "edit" && oldStatements.length > 0) {
+          const newAllUrls = new Set<string>();
+          processedStatements.forEach((st) => {
+            if (st.imageUrl) newAllUrls.add(st.imageUrl);
+            extractInlineUrls(st.text).forEach((u) => newAllUrls.add(u));
+          });
+          const removedUrls: string[] = [];
+          oldStatements.forEach((os: any) => {
+            const oldImg = os?.imageUrl || os?.image_url || "";
+            if (oldImg && !oldImg.startsWith("data:") && !newAllUrls.has(oldImg)) {
+              removedUrls.push(oldImg);
+            }
+            extractInlineUrls(os?.text || "").forEach((u) => {
+              if (!newAllUrls.has(u)) removedUrls.push(u);
+            });
+          });
+          if (removedUrls.length > 0) {
+            safeDeleteImages(removedUrls, pb!, selectedQuestion!.id);
+          }
+        }
+
+        const validStatements = processedStatements.filter(
+          (st) => sanitizePlainText(st.text || "").trim() || st.imageUrl || (st.text || "").includes("<img")
+        );
         payload.options = { statements: validStatements };
         payload.correctAnswer = validStatements.map(s => `${s.id}:${s.answer}`).join(",");
       } else if (formValues.type === "isian_rumpang") {
-        const passage = (formValues.isianRumpangText || "").trim();
+        const passage = sanitizeQuestionHtml(formValues.isianRumpangText || "").trim();
         const detectedIds = detectRumpangIds(passage);
         const blanks = (formValues.isianRumpangBlanks || []).filter(b => detectedIds.includes(b.id));
         payload.options = {
           text: passage,
           blanks: blanks.map(b => ({
             id: b.id,
-            answers: splitAnswerAlternatives(b.answersText),
+            answers: splitAnswerAlternatives(sanitizePlainText(b.answersText || "")),
             caseSensitive: !!b.caseSensitive
           }))
         };
-        payload.correctAnswer = blanks.map(b => `${b.id}:${b.answersText.trim()}`).join(" | ");
+        payload.correctAnswer = blanks.map(b => `${b.id}:${sanitizePlainText(b.answersText || "").trim()}`).join(" | ");
       } else if (formValues.type === "hotspot") {
         const validAreas = (formValues.hotspotAreas || []).filter(a => a.label.trim()).map(a => ({
           id: a.id,
@@ -1666,7 +1831,7 @@ const QuestionFormPage = () => {
           y: a.y,
           w: a.w,
           h: a.h,
-          label: a.label.trim()
+          label: sanitizePlainText(a.label).trim()
         }));
         payload.options = {
           imageUrl: hotspotImageUrl,
@@ -1675,21 +1840,29 @@ const QuestionFormPage = () => {
         };
         payload.correctAnswer = validAreas.map(a => a.label).join(", ");
       } else if (formValues.type === "matriks") {
-        const validColumns = (formValues.matrixColumns || []).filter(c => c.text.trim());
-        const validStatements = (formValues.matrixStatements || []).filter(s => s.text.trim()).map(s => ({
-          id: s.id,
-          text: s.text.trim(),
-          answer: validColumns.some(c => c.id === s.answer) ? s.answer : (validColumns[0]?.id || "")
-        }));
+        const validColumns = (formValues.matrixColumns || [])
+          .filter(c => sanitizePlainText(c.text).trim())
+          .map(c => ({ ...c, text: sanitizePlainText(c.text).trim() }));
+        const validStatements = (formValues.matrixStatements || [])
+          .filter(s => sanitizePlainText(s.text).trim())
+          .map(s => ({
+            id: s.id,
+            text: sanitizeQuestionHtml(s.text).trim(),
+            answer: validColumns.some(c => c.id === s.answer) ? s.answer : (validColumns[0]?.id || "")
+          }));
         payload.options = { columns: validColumns, statements: validStatements };
         payload.correctAnswer = validStatements.map(s => `${s.id}:${s.answer}`).join(",");
       } else if (formValues.type === "klasifikasi") {
-        const validCategories = (formValues.klasifikasiCategories || []).filter(c => c.text.trim());
-        const validStatements = (formValues.klasifikasiStatements || []).filter(s => s.text.trim()).map(s => ({
-          id: s.id,
-          text: s.text.trim(),
-          answer: validCategories.some(c => c.id === s.answer) ? s.answer : (validCategories[0]?.id || "")
-        }));
+        const validCategories = (formValues.klasifikasiCategories || [])
+          .filter(c => sanitizePlainText(c.text).trim())
+          .map(c => ({ ...c, text: sanitizePlainText(c.text).trim() }));
+        const validStatements = (formValues.klasifikasiStatements || [])
+          .filter(s => sanitizePlainText(s.text).trim())
+          .map(s => ({
+            id: s.id,
+            text: sanitizeQuestionHtml(s.text).trim(),
+            answer: validCategories.some(c => c.id === s.answer) ? s.answer : (validCategories[0]?.id || "")
+          }));
         payload.options = {
           categories: validCategories,
           statements: validStatements,
@@ -1697,11 +1870,28 @@ const QuestionFormPage = () => {
         };
         payload.correctAnswer = validStatements.map(s => `${s.id}:${s.answer}`).join(",");
       } else if (formValues.type === "menjodohkan") {
-        payload.options = { pairs: formValues.pairs };
+        const seenPairIds = new Set<string>();
+        const cleanPairs = (formValues.pairs || []).map((p, idx) => {
+          let pid = String(p.id || idx + 1).trim() || String(idx + 1);
+          while (seenPairIds.has(pid)) pid = `${idx + 1}-${seenPairIds.size}`;
+          seenPairIds.add(pid);
+          return {
+            id: pid,
+            left: sanitizePlainText(p.left || "").trim(),
+            right: sanitizePlainText(p.right || "").trim(),
+          };
+        });
+        payload.options = { pairs: cleanPairs };
+        payload.correctAnswer = cleanPairs.map(p => `${p.id}:${p.right}`).join(",");
       } else if (formValues.type === "isian_singkat" || formValues.type === "uraian") {
-        payload.correctAnswer = formValues.answerKey;
+        payload.correctAnswer = sanitizePlainText(formValues.answerKey || "");
       } else if (formValues.type === "urutkan" || formValues.type === "drag_drop") {
-        payload.options = { items: formValues.items };
+        const cleanItems = (formValues.items || []).map((it, idx) => ({
+          ...it,
+          id: String(it.id || idx + 1),
+          text: sanitizeQuestionHtml(it.text || ""),
+        }));
+        payload.options = { items: cleanItems };
       }
 
       if (imageUrl) {
@@ -1714,7 +1904,7 @@ const QuestionFormPage = () => {
         let gtxt = formValues.groupText || "";
 
         // Localize remote & base64 images in groupText
-        gtxt = await localizeInlineImages(gtxt);
+        gtxt = sanitizeQuestionHtml(await localizeInlineImages(gtxt));
 
         payload.groupId = gid;
         payload.group_id = gid;
@@ -1744,6 +1934,7 @@ const QuestionFormPage = () => {
         const isGroupChanged = oldGroupId && newGroupId && (oldGroupId !== newGroupId || (selectedQuestion.groupText || "") !== newGroupText);
 
         await pb.collection('questions').update(selectedQuestion.id, payload);
+        invalidateQuestionsCache(payload.examId || examId || undefined);
 
         if (isGroupChanged) {
           // Update semua soal lain dalam grup lama
@@ -1754,14 +1945,17 @@ const QuestionFormPage = () => {
               groupText: newGroupText, group_text: newGroupText
             });
           }
+          invalidateQuestionsCache(payload.examId || examId || undefined);
         }
 
-        showAlert("Berhasil", "Soal berhasil diperbarui.", "success");
+        addToast({ type: "success", title: "Berhasil", description: "Soal berhasil diperbarui." });
         navigate("/admin/bank-soal/questions");
       } else {
         await pb.collection('questions').create(payload);
+        invalidateQuestionsCache(payload.examId || examId || undefined);
         showAlert("Berhasil", "Soal berhasil ditambahkan.", "success");
         if (stayOpen) {
+          loadQuestions();
           // Reset form fields to add another question but keep type and literasi settings
           setFormValues(prev => ({
             ...prev,
@@ -1776,11 +1970,17 @@ const QuestionFormPage = () => {
             },
             pairs: [{ id: "1", left: "", right: "" }],
             answerKey: "",
-            items: [{ id: "1", text: "" }]
+            items: [{ id: "1", text: "" }],
+            statements: [
+              { id: "1", text: "", answer: "benar" },
+              { id: "2", text: "", answer: "salah" },
+              { id: "3", text: "", answer: "benar" }
+            ]
           }));
           setQuestionFile(null);
           setHotspotFile(null);
           setChoiceFiles({});
+          setStatementFiles({});
         } else {
           navigate("/admin/bank-soal/questions");
         }
@@ -1820,6 +2020,18 @@ const QuestionFormPage = () => {
         if (c.imageUrl) addUrl(c.imageUrl);
         if (c.text && c.text.includes("<img")) {
           const doc = new DOMParser().parseFromString(c.text, "text/html");
+          doc.querySelectorAll("img").forEach(img => addUrl(img.getAttribute("src") || ""));
+        }
+      });
+    }
+
+    const stmts = q.statements || (q as any).options?.statements;
+    if (Array.isArray(stmts)) {
+      stmts.forEach((st: any) => {
+        if (st?.imageUrl) addUrl(st.imageUrl);
+        if (st?.image_url) addUrl(st.image_url);
+        if (st?.text && st.text.includes("<img")) {
+          const doc = new DOMParser().parseFromString(st.text, "text/html");
           doc.querySelectorAll("img").forEach(img => addUrl(img.getAttribute("src") || ""));
         }
       });
@@ -2427,10 +2639,16 @@ const QuestionFormPage = () => {
                     setFormValues={setFormValues}
                     choiceFiles={choiceFiles}
                     setChoiceFiles={setChoiceFiles}
+                    statementFiles={statementFiles}
+                    setStatementFiles={setStatementFiles}
                     hotspotFile={hotspotFile}
                     setHotspotFile={setHotspotFile}
                     onPickChoiceImage={(letter) => {
                       setGalleryTarget({ type: "choice", letter });
+                      setIsPickerOpen(true);
+                    }}
+                    onPickStatementImage={(statementId) => {
+                      setGalleryTarget({ type: "statement", statementId });
                       setIsPickerOpen(true);
                     }}
                     onPickHotspotImage={() => {

@@ -114,7 +114,7 @@ interface Question {
   pairs?: Array<{ id: string; left: string; right: string }>;
   answerKey?: string;
   items?: Array<{ id: string; text: string; imageUrl?: string }>;
-  statements?: Array<{ id: string; text: string; answer?: string }>;
+  statements?: Array<{ id: string; text: string; imageUrl?: string; answer?: string }>;
   columns?: Array<{ id: string; text: string }>;
   categories?: Array<{ id: string; text: string }>;
   blanks?: Array<{ id: string; caseSensitive?: boolean }>;
@@ -486,6 +486,7 @@ const CBTPage = () => {
 
   const [roomData, setRoomData] = useState<any>(null);
   const [timeLeft, setTimeLeft] = useState<number>(0);
+  const [submitUnlockRemainingSec, setSubmitUnlockRemainingSec] = useState<number>(0);
   const [isExamOver, setIsExamOver] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(!!document.fullscreenElement);
   const [refreshTrigger, setRefreshTrigger] = useState(0);
@@ -730,6 +731,24 @@ const CBTPage = () => {
     if (!d) return null;
     const date = new Date(d);
     return isNaN(date.getTime()) ? null : date;
+  };
+
+  const computeSubmitUnlockRemainingSec = (attObj: any, roomObj: any, examOverFlag = false): number => {
+    if (examOverFlag) return 0;
+    const winMin = Number(roomObj?.submit_window) || 0;
+    if (winMin <= 0 || !attObj) return 0;
+    const st = parseSafeDate(attObj.startTime || attObj.startedAt || attObj.created);
+    if (!st) return 0;
+    const unlockAt = st.getTime() + winMin * 60000;
+    const remaining = Math.ceil((unlockAt - Date.now()) / 1000);
+    return remaining > 0 ? remaining : 0;
+  };
+
+  const formatCountdownMMSS = (sec: number) => {
+    const safeSec = Math.max(0, Math.floor(sec));
+    const mins = Math.floor(safeSec / 60);
+    const secs = safeSec % 60;
+    return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
   };
 
   const toggleFlag = (qId: string) => {
@@ -1101,7 +1120,13 @@ const CBTPage = () => {
         } else if (mappedType === "urutkan" || mappedType === "drag_drop") {
           items = rawOptions.items || [];
         } else if (mappedType === "benar_salah") {
-          statements = rawOptions.statements || [];
+          statements = (rawOptions.statements || []).map((st: any) => {
+            const rawImg = st?.imageUrl || st?.image_url || "";
+            const resolvedImg = rawImg && !rawImg.startsWith("http") && !rawImg.startsWith("data:")
+              ? pb.files.getUrl(q, rawImg)
+              : rawImg;
+            return resolvedImg ? { ...st, imageUrl: resolvedImg } : st;
+          });
           // Fallback jika format legacy (hanya punya pilihan a dan b)
           if ((!statements || statements.length === 0) && (rawOptions.a || rawOptions.b)) {
             choices = { ...rawOptions };
@@ -1436,6 +1461,67 @@ const CBTPage = () => {
           if (sM) try { Object.assign(nMRestored, JSON.parse(sM)); } catch (e) { }
           if (sK) try { Object.assign(nKRestored, JSON.parse(sK)); } catch (e) { }
 
+          // Sinkronkan opsi menjodohkan / pilihan jika guru memperbarui butir soal saat ujian sudah berjalan
+          let matchUpdated = false;
+          let choicesUpdated = false;
+          let itemsUpdated = false;
+          let klasifikasiUpdated = false;
+
+          const shuffleArr = <T,>(arr: T[]): T[] => {
+            const copy = [...arr];
+            if (isRandom) {
+              for (let i = copy.length - 1; i > 0; i--) {
+                const j = Math.floor(Math.random() * (i + 1));
+                [copy[i], copy[j]] = [copy[j], copy[i]];
+              }
+            }
+            return copy;
+          };
+
+          loaded.forEach((q: any) => {
+            if (q.pairs && q.type === "menjodohkan") {
+              const expectedRights = Array.from(new Set((q.pairs as any[]).map((p) => p.right)));
+              const cachedRights = nMRestored[q.id];
+              const isSameSet =
+                Array.isArray(cachedRights) &&
+                cachedRights.length === expectedRights.length &&
+                expectedRights.every((r) => cachedRights.includes(r));
+              if (!isSameSet) {
+                nMRestored[q.id] = shuffleArr(expectedRights);
+                matchUpdated = true;
+              }
+            }
+            if (q.choices) {
+              const expectedKeys = Object.keys(q.choices);
+              const cachedKeys = nCRestored[q.id];
+              if (!Array.isArray(cachedKeys) || cachedKeys.length !== expectedKeys.length || !expectedKeys.every((k) => cachedKeys.includes(k))) {
+                nCRestored[q.id] = shuffleArr(expectedKeys);
+                choicesUpdated = true;
+              }
+            }
+            if (q.items && (q.type === "urutkan" || q.type === "drag_drop")) {
+              const expectedItemIds = q.items.map((it: any) => it.id);
+              const cachedItemIds = nIRestored[q.id];
+              if (!Array.isArray(cachedItemIds) || cachedItemIds.length !== expectedItemIds.length || !expectedItemIds.every((id: string) => cachedItemIds.includes(id))) {
+                nIRestored[q.id] = shuffleArr(expectedItemIds);
+                itemsUpdated = true;
+              }
+            }
+            if (q.statements && q.type === "klasifikasi" && q.shuffleStatements !== false) {
+              const expectedStmtIds = q.statements.map((s: any) => s.id);
+              const cachedStmtIds = nKRestored[q.id];
+              if (!Array.isArray(cachedStmtIds) || cachedStmtIds.length !== expectedStmtIds.length || !expectedStmtIds.every((id: string) => cachedStmtIds.includes(id))) {
+                nKRestored[q.id] = shuffleArr(expectedStmtIds);
+                klasifikasiUpdated = true;
+              }
+            }
+          });
+
+          if (matchUpdated) { try { sessionStorage.setItem(`match_${pr}`, JSON.stringify(nMRestored)); } catch {} }
+          if (choicesUpdated) { try { sessionStorage.setItem(`choices_${pr}`, JSON.stringify(nCRestored)); } catch {} }
+          if (itemsUpdated) { try { sessionStorage.setItem(`items_${pr}`, JSON.stringify(nIRestored)); } catch {} }
+          if (klasifikasiUpdated) { try { sessionStorage.setItem(`klasifikasi_${pr}`, JSON.stringify(nKRestored)); } catch {} }
+
           setChoicesOrder(nCRestored);
           setItemsOrder(nIRestored);
           setKlasifikasiOrder(nKRestored);
@@ -1583,11 +1669,12 @@ const CBTPage = () => {
       }
       isIndexRestored.current = true;
 
-      const stD = parseSafeDate(att.startTime || att.startedAt) || new Date();
+      const stD = parseSafeDate(att.startTime || att.startedAt || att.created) || new Date();
       const dur = (rData.duration || 60) * 60000;
       const targetEnd = new Date(stD.getTime() + dur);
       const diff = Math.floor((targetEnd.getTime() - Date.now()) / 1000);
       if (diff <= 0) setIsExamOver(true); setTimeLeft(Math.max(0, diff));
+      setSubmitUnlockRemainingSec(computeSubmitUnlockRemainingSec(att, rData, diff <= 0));
       const sFlagStored = sessionStorage.getItem(`flags_${pr}`); if (sFlagStored) try { setFlaggedQuestions(JSON.parse(sFlagStored)); } catch (e) { }
       const attStatus = att?.status || (att as any)?.status;
       const hasPersistedLeave = !!(att?.id && localStorage.getItem(getCheatLeftStorageKey(att.id)));
@@ -1651,7 +1738,10 @@ const CBTPage = () => {
         });
       }
       if (q.statements) {
-        q.statements.forEach((s) => collectFromHtml(s?.text));
+        q.statements.forEach((s) => {
+          if (s?.imageUrl) urls.add(s.imageUrl);
+          collectFromHtml(s?.text);
+        });
       }
     });
     const list = Array.from(urls).filter(
@@ -1804,14 +1894,26 @@ const CBTPage = () => {
   }, [roomId, attempt?.id, pb, navigate]);
 
   useEffect(() => {
+    if (!attempt || !roomData) return;
+    setSubmitUnlockRemainingSec(computeSubmitUnlockRemainingSec(attempt, roomData, isExamOver));
+  }, [attempt?.startTime, attempt?.startedAt, attempt?.created, roomData?.submit_window, isExamOver]);
+
+  useEffect(() => {
     if (loading || isExamOver || !roomData || !attempt) return;
     const timer = setInterval(() => {
       const st = parseSafeDate(attempt.startTime || attempt.startedAt || attempt.created) || new Date();
       const dur = (roomData.duration || 60) * 60000;
       const targetEnd = new Date(st.getTime() + dur);
       const d = Math.floor((targetEnd.getTime() - Date.now()) / 1000);
-      if (d <= 0) { clearInterval(timer); setTimeLeft(0); setIsExamOver(true); }
-      else setTimeLeft(d);
+      if (d <= 0) {
+        clearInterval(timer);
+        setTimeLeft(0);
+        setSubmitUnlockRemainingSec(0);
+        setIsExamOver(true);
+      } else {
+        setTimeLeft(d);
+        setSubmitUnlockRemainingSec(computeSubmitUnlockRemainingSec(attempt, roomData, false));
+      }
     }, 1000);
     const heartbeat = setInterval(async () => {
       if (attempt?.id && pb) {
@@ -2301,6 +2403,14 @@ const CBTPage = () => {
 
     if ((currentAttempt.status !== "ongoing" && currentAttempt.status !== "LOCKED") || isSubmitting) return;
 
+    const currentRoom = roomDataRef.current || roomData;
+    const remainingUnlock = isAuto ? 0 : computeSubmitUnlockRemainingSec(currentAttempt, currentRoom, isExamOverRef.current);
+    if (!isAuto && remainingUnlock > 0) {
+      setSubmitUnlockRemainingSec(remainingUnlock);
+      setIsSubmitModalOpen(true);
+      return;
+    }
+
     setIsSubmitting(true);
     isSubmittingRef.current = true;
     setLoading(true);
@@ -2464,9 +2574,10 @@ const CBTPage = () => {
         const jitter = Math.floor(Math.random() * 8000) + 100;
         await new Promise(resolve => setTimeout(resolve, jitter));
       } else {
-        // Delay acak kecil antara 100ms s.d 2000ms (0.1 - 2 detik) untuk manual submit
-        // guna mencegah penulisan database bersamaan jika diinstruksikan oleh guru
-        const jitter = Math.floor(Math.random() * 1900) + 100;
+        // Delay acak saat manual submit; diperlebar bila memakai jendela Kumpul Dibuka agar beban puncak terserap
+        const hasSubmitWindow = (Number(currentRoom?.submit_window) || 0) > 0;
+        const maxJitter = hasSubmitWindow ? 4500 : 1900;
+        const jitter = Math.floor(Math.random() * maxJitter) + 100;
         await new Promise(resolve => setTimeout(resolve, jitter));
       }
 
@@ -3599,6 +3710,7 @@ const CBTPage = () => {
               );
             } else if (flaggedCount > 0) {
               // All answered but has flagged questions
+              const isSubmitLockedByWindow = submitUnlockRemainingSec > 0 && !isExamOver;
               return (
                 <>
                   <AlertCircle className="w-12 h-12 text-amber-500 mx-auto mb-2" />
@@ -3618,56 +3730,102 @@ const CBTPage = () => {
                       ))}
                     </div>
                   </div>
-                  <p className="text-slate-600 dark:text-slate-400 text-xs mt-3">
-                    Ingin cek ulang atau tetap kumpulkan?
-                  </p>
+                  {isSubmitLockedByWindow ? (
+                    <div className="mt-3 p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700/60 text-left flex items-center gap-2.5">
+                      <Lock className="w-4 h-4 text-amber-700 dark:text-amber-300 shrink-0" />
+                      <div className="text-xs text-amber-900 dark:text-amber-200 leading-snug">
+                        <span className="font-bold">Kumpul dibuka pada menit ke-{roomData?.submit_window}.</span>{" "}
+                        Terbuka dalam <span className="font-mono font-bold tabular-nums">{formatCountdownMMSS(submitUnlockRemainingSec)}</span>.
+                      </div>
+                    </div>
+                  ) : (
+                    <p className="text-slate-600 dark:text-slate-400 text-xs mt-3">
+                      Ingin cek ulang atau tetap kumpulkan?
+                    </p>
+                  )}
                   <div className="mt-4 flex gap-2">
                     <Button
                       variant="outline"
                       onClick={() => setIsSubmitModalOpen(false)}
-                      className="flex-1 rounded-xl dark:border-slate-800 dark:text-slate-300"
+                      className="flex-1 min-h-[44px] rounded-xl dark:border-slate-800 dark:text-slate-300"
                     >
                       Cek Ulang
                     </Button>
                     <Button
-                      disabled={isSyncing}
+                      disabled={isSyncing || isSubmitLockedByWindow}
                       onClick={() => {
                         setIsSubmitModalOpen(false);
                         handleSubmitExam();
                       }}
-                      className="flex-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl"
+                      className={`flex-1 min-h-[44px] rounded-xl font-bold ${
+                        isSubmitLockedByWindow
+                          ? "bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300 cursor-not-allowed opacity-90"
+                          : "bg-emerald-600 hover:bg-emerald-700 text-white"
+                      }`}
                     >
-                      {isSyncing ? "Menyimpan..." : "Tetap Kumpulkan"}
+                      {isSyncing
+                        ? "Menyimpan..."
+                        : isSubmitLockedByWindow
+                        ? `Tunggu ${formatCountdownMMSS(submitUnlockRemainingSec)}`
+                        : "Tetap Kumpulkan"}
                     </Button>
                   </div>
                 </>
               );
             } else {
               // All answered and no flagged questions
+              const isSubmitLockedByWindow = submitUnlockRemainingSec > 0 && !isExamOver;
               return (
                 <>
-                  <CheckCircle2 className="w-12 h-12 text-green-600 mx-auto mb-2" />
-                  <DialogTitle className="text-lg font-bold dark:text-white">Kumpulkan Ujian?</DialogTitle>
-                  <p className="text-slate-500 dark:text-slate-400 text-sm mt-1">
-                    Yakin ingin mengakhiri sekarang?
-                  </p>
+                  {isSubmitLockedByWindow ? (
+                    <div className="w-12 h-12 rounded-2xl bg-amber-100 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-700/60 flex items-center justify-center mx-auto mb-2">
+                      <Lock className="w-6 h-6 text-amber-700 dark:text-amber-300" />
+                    </div>
+                  ) : (
+                    <CheckCircle2 className="w-12 h-12 text-green-600 mx-auto mb-2" />
+                  )}
+                  <DialogTitle className="text-lg font-bold dark:text-white">
+                    {isSubmitLockedByWindow ? "Kumpul Belum Dibuka" : "Kumpulkan Ujian?"}
+                  </DialogTitle>
+                  {isSubmitLockedByWindow ? (
+                    <div className="mt-2 p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700/60 text-xs text-amber-900 dark:text-amber-200 leading-relaxed">
+                      <p>
+                        Kumpul ujian baru dibuka pada <span className="font-bold">menit ke-{roomData?.submit_window}</span>.
+                      </p>
+                      <p className="mt-1 font-mono font-bold text-sm tabular-nums text-amber-950 dark:text-amber-100">
+                        Sisa waktu tunggu: {formatCountdownMMSS(submitUnlockRemainingSec)}
+                      </p>
+                    </div>
+                  ) : (
+                    <p className="text-slate-500 dark:text-slate-400 text-sm mt-1">
+                      Yakin ingin mengakhiri sekarang?
+                    </p>
+                  )}
                   <div className="mt-6 flex gap-2">
                     <Button
                       variant="outline"
                       onClick={() => setIsSubmitModalOpen(false)}
-                      className="flex-1 rounded-xl dark:border-slate-800 dark:text-slate-300"
+                      className="flex-1 min-h-[44px] rounded-xl dark:border-slate-800 dark:text-slate-300"
                     >
                       Batal
                     </Button>
                     <Button
-                      disabled={isSyncing}
+                      disabled={isSyncing || isSubmitLockedByWindow}
                       onClick={() => {
                         setIsSubmitModalOpen(false);
                         handleSubmitExam();
                       }}
-                      className="flex-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl"
+                      className={`flex-1 min-h-[44px] rounded-xl font-bold ${
+                        isSubmitLockedByWindow
+                          ? "bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300 cursor-not-allowed opacity-90"
+                          : "bg-emerald-600 hover:bg-emerald-700 text-white"
+                      }`}
                     >
-                      {isSyncing ? "Menyimpan..." : "Kumpulkan"}
+                      {isSyncing
+                        ? "Menyimpan..."
+                        : isSubmitLockedByWindow
+                        ? `Tunggu ${formatCountdownMMSS(submitUnlockRemainingSec)}`
+                        : "Kumpulkan"}
                     </Button>
                   </div>
                 </>

@@ -23,7 +23,7 @@ export const QuestionDetailsView: React.FC<QuestionDetailsViewProps> = ({
             <div className="flex flex-col items-start gap-1 min-w-0">
               <div
                 className="flex items-center gap-0.5 flex-wrap cursor-help"
-                title={stList.map((s: any, idx: number) => `${idx + 1}. ${s.text ? s.text.replace(/<[^>]*>/g, '').trim() : 'Pernyataan'}: ${(s.answer || 'benar').toUpperCase()}`).join("\n")}
+                title={stList.map((s: any, idx: number) => `${idx + 1}. ${(s.text ? s.text.replace(/<[^>]*>/g, '').trim() : '') || (s.imageUrl || s.image_url || (s.text && s.text.includes('<img')) ? 'Pernyataan Bergambar' : 'Pernyataan')}: ${(s.answer || 'benar').toUpperCase()}`).join("\n")}
               >
                 <span className="text-[10px] text-neutral-500 dark:text-neutral-400 font-bold mr-0.5">Kunci:</span>
                 {stList.slice(0, 5).map((s: any, idx: number) => {

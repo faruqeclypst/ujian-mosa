@@ -35,6 +35,7 @@ export interface QuestionItem {
 export interface QuestionStatement {
   id: string;
   text: string;
+  imageUrl?: string;
   answer: "benar" | "salah";
 }
 

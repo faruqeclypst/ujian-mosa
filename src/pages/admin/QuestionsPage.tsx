@@ -36,7 +36,6 @@ import {
 } from "../../components/ui/NeonInspector";
 import { NeonTabs } from "../../components/ui/NeonTabs";
 import { Avatar, AvatarFallback } from "../../components/ui/avatar";
-import { getExamTypeColorClass } from "./ExamsPage";
 import {
   AcademicPeriodBadges,
   DuplicateExamModal,
@@ -55,7 +54,7 @@ import { compressImage } from "../../lib/imageCompression";
 import { insertImageIntoQuestionText } from "../../lib/imageSearch";
 import { ImportButton } from "../../components/ui/import-button";
 import { parseQuestionsFromWord } from "../../lib/questionWordParser";
-import { bulkCreateOrFallback, bulkDeleteOrFallback } from "../../lib/bulkApi";
+import { bulkCreateOrFallback, bulkDeleteOrFallback, bulkUpdateOrFallback } from "../../lib/bulkApi";
 import { exportQuestionsToWord } from "./questions/utils/questionExportWord";
 import { exportQuestionsToJson } from "./questions/utils/questionExportJson";
 import {
@@ -115,6 +114,7 @@ import {
   QUESTION_TYPE_LABELS,
   QUESTION_TYPE_BADGE,
   getQuestionTypeColor,
+  mapRawQuestionToQuestionData,
 } from "./questions/types";
 
 export type { QuestionType, QuestionData };
@@ -134,6 +134,14 @@ interface QuestionCacheEntry {
   timestamp: number;
 }
 const questionsPageCache = new Map<string, QuestionCacheEntry>();
+
+export const invalidateQuestionsCache = (targetExamId?: string) => {
+  if (targetExamId) {
+    questionsPageCache.delete(targetExamId);
+  } else {
+    questionsPageCache.clear();
+  }
+};
 
 const QuestionsPage = () => {
   const navigate = useNavigate();
@@ -574,7 +582,7 @@ const QuestionsPage = () => {
     let validQuestions = batchQuestions
       .map(q => {
         const normalized = normalizeBenarSalahItem(q);
-        if (normalized.type === "benar_salah" && !normalized.text?.trim() && normalized.statements?.some((s: any) => s.text?.trim())) {
+        if (normalized.type === "benar_salah" && !normalized.text?.trim() && normalized.statements?.some((s: any) => s.text?.trim() || s.imageUrl)) {
           return { ...normalized, text: DEFAULT_BENAR_SALAH_PROMPT_TEXT };
         }
         return normalized;
@@ -594,7 +602,7 @@ const QuestionsPage = () => {
       if (qType === "isian_singkat" || qType === "uraian") return false;
       if (qType === "klasifikasi" || qType === "matriks" || qType === "isian_rumpang") return false;
       if (qType === "benar_salah") {
-        const validSts = (q.statements || []).filter((s: any) => String(s?.text || "").trim() !== "");
+        const validSts = (q.statements || []).filter((s: any) => String(s?.text || "").trim() !== "" || !!s?.imageUrl || String(s?.text || "").includes("<img"));
         return validSts.length === 0;
       }
       if (!q.correctKey) return true;
@@ -671,10 +679,11 @@ const QuestionsPage = () => {
 
         if (qType === "benar_salah") {
           const validStatements = (q.statements || [])
-            .filter((s: any) => String(s?.text || "").trim() !== "")
+            .filter((s: any) => String(s?.text || "").trim() !== "" || !!s?.imageUrl || String(s?.text || "").includes("<img"))
             .map((s: any, sIdx: number) => ({
               id: String(s.id || sIdx + 1),
-              text: String(s.text).trim(),
+              text: String(s.text || "").trim(),
+              ...(s.imageUrl ? { imageUrl: s.imageUrl } : {}),
               answer: String(s.answer || "benar").toLowerCase() === "salah" ? "salah" : "benar"
             }));
           optionsToSave = { statements: validStatements };
@@ -777,41 +786,7 @@ const QuestionsPage = () => {
         sort: 'order,created'
       });
 
-      const typeMapReverse: Record<string, string> = {
-        multiple_choice: "pilihan_ganda",
-        complex_choice: "pilihan_ganda_kompleks",
-        matching: "menjodohkan",
-        true_false: "benar_salah",
-        short_answer: "isian_singkat",
-        essay: "uraian",
-        sequence: "urutkan",
-        drag_drop: "drag_drop"
-      };
-
-      const mapped = loaded.map(q => {
-        const rawType = q.field || q.type || "pilihan_ganda";
-        const mappedType = (typeMapReverse[rawType] || rawType) as any;
-        const options = q.options || {};
-
-        return {
-          ...q,
-          id: q.id,
-          type: mappedType,
-          text: q.text,
-          imageUrl: q.imageUrl,
-          // Harmonize snake_case to camelCase
-          groupId: q.groupId || q.group_id || "",
-          groupText: q.groupText || q.group_text || "",
-          // Ensure choices, pairs, items are identified correctly
-          choices: (mappedType === "pilihan_ganda" || mappedType === "pilihan_ganda_kompleks")
-            ? options : (mappedType === "benar_salah" && !options.statements ? options : undefined),
-          pairs: mappedType === "menjodohkan" ? options.pairs : undefined,
-          items: (mappedType === "urutkan" || mappedType === "drag_drop") ? options.items : undefined,
-          statements: mappedType === "benar_salah" ? (options.statements || q.statements || (Array.isArray(options) ? options : undefined)) : undefined,
-          options: options,
-          answerKey: q.correctAnswer || q.answerKey
-        };
-      });
+      const mapped = loaded.map((q) => mapRawQuestionToQuestionData(q));
 
       // Group-aware sorting: keep questions with same groupId together
       const grouped: any[] = [];
@@ -1121,6 +1096,53 @@ const QuestionsPage = () => {
     return false;
   }, [isOwner, exam?.is_mgmp_shared, isMgmpExam]);
 
+  const isCompactingOrdersRef = useRef(false);
+
+  const compactQuestionOrders = useCallback(
+    async (orderedList: QuestionData[]) => {
+      if (!pb || orderedList.length === 0 || isCompactingOrdersRef.current) return;
+      const updates: { id: string; order: number }[] = [];
+      orderedList.forEach((item, idx) => {
+        const desired = idx + 1;
+        if (Number(item.order) !== desired) {
+          updates.push({ id: item.id, order: desired });
+        }
+      });
+      if (updates.length === 0) return;
+
+      isCompactingOrdersRef.current = true;
+      try {
+        await bulkUpdateOrFallback(pb, "questions", updates);
+        if (examId) {
+          invalidateQuestionsCache(examId);
+        }
+      } catch (e) {
+        console.warn("Gagal merapikan nomor urut soal:", e);
+      } finally {
+        isCompactingOrdersRef.current = false;
+      }
+    },
+    [pb, examId]
+  );
+
+  // Auto-heal gaps or non-contiguous question order once per exam view when editable
+  const lastOrderHealedExamRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!examId || loading || !canEdit || questions.length === 0) return;
+    if (lastOrderHealedExamRef.current === examId) return;
+    const hasGap = questions.some((q, idx) => Number(q.order) !== idx + 1);
+    if (hasGap) {
+      lastOrderHealedExamRef.current = examId;
+      const compacted = questions.map((q, idx) => ({ ...q, order: idx + 1 }));
+      setQuestions(compacted);
+      compactQuestionOrders(questions).then(() => {
+        loadQuestions();
+      });
+    } else {
+      lastOrderHealedExamRef.current = examId;
+    }
+  }, [examId, loading, canEdit, questions, compactQuestionOrders, loadQuestions]);
+
   const [isDuplicatingExam, setIsDuplicatingExam] = useState(false);
   const [isDuplicateModalOpen, setIsDuplicateModalOpen] = useState(false);
 
@@ -1139,7 +1161,6 @@ const QuestionsPage = () => {
         title: target.title,
         subjectId: exam.subjectId,
         teacherId: newTeacherId,
-        examType: exam.examType || "Latihan",
         academic_year: target.academic_year,
         semester: target.semester,
         group_name: target.group_name,
@@ -1217,6 +1238,18 @@ const QuestionsPage = () => {
         if (c.imageUrl) addUrl(c.imageUrl);
         if (c.text && c.text.includes("<img")) {
           const doc = new DOMParser().parseFromString(c.text, "text/html");
+          doc.querySelectorAll("img").forEach(img => addUrl(img.getAttribute("src") || ""));
+        }
+      });
+    }
+
+    const stmts = q.statements || (q as any).options?.statements;
+    if (Array.isArray(stmts)) {
+      stmts.forEach((st: any) => {
+        if (st?.imageUrl) addUrl(st.imageUrl);
+        if (st?.image_url) addUrl(st.image_url);
+        if (st?.text && st.text.includes("<img")) {
+          const doc = new DOMParser().parseFromString(st.text, "text/html");
           doc.querySelectorAll("img").forEach(img => addUrl(img.getAttribute("src") || ""));
         }
       });
@@ -1338,10 +1371,14 @@ const QuestionsPage = () => {
       }
 
       await pb.collection('questions').delete(questionToDelete.id);
-      setQuestions(prev => prev.filter(q => q.id !== questionToDelete.id));
+      const remaining = questions
+        .filter(q => q.id !== questionToDelete.id)
+        .map((q, idx) => ({ ...q, order: idx + 1 }));
+      setQuestions(remaining);
       if (inspectedQuestion?.id === questionToDelete.id) {
         setInspectedQuestionId(null);
       }
+      await compactQuestionOrders(remaining);
       addToast({ title: "Berhasil", description: "Soal berhasil dihapus.", type: "success" });
       loadQuestions();
     } catch (error) {
@@ -1587,6 +1624,11 @@ const QuestionsPage = () => {
       // 3. Hapus soal terpilih sekaligus lewat bulk native (1 request + 1 transaksi)
       const delSelRes = await bulkDeleteOrFallback(pb, 'questions', selectedQuestions.map(q => q.id));
       if (delSelRes.errors.length) console.warn("Sebagian soal gagal dihapus:", delSelRes.errors);
+      const remaining = questions
+        .filter(q => !selectedIds.includes(q.id))
+        .map((q, idx) => ({ ...q, order: idx + 1 }));
+      setQuestions(remaining);
+      await compactQuestionOrders(remaining);
       setImportProgress(100);
       setBatchProgress(prev => ({
         ...prev,
@@ -2001,17 +2043,10 @@ const QuestionsPage = () => {
                   Kelola Butir Soal
                 </h1>
 
-                {exam?.examType && (
-                  <span className={cn("px-2 py-0.5 rounded-full text-[10px] font-semibold border shrink-0", getExamTypeColorClass(exam.examType))}>
-                    {exam.examType}
-                  </span>
-                )}
-
                 {exam && (
                   <AcademicPeriodBadges
                     record={exam}
                     managedGroups={managedExamGroups}
-                    excludeGroupLabel={exam.examType}
                     compact
                   />
                 )}

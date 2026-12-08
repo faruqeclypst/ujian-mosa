@@ -196,15 +196,28 @@ export const QuestionPreviewDialog: React.FC<QuestionPreviewDialogProps> = ({
                         key={s.id || idx}
                         className="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors"
                       >
-                        <td className="px-4 py-3 text-xs sm:text-sm text-slate-800 dark:text-slate-200">
-                          <span className="font-bold mr-2 text-slate-400">
-                            {idx + 1}.
-                          </span>
-                          <MathText
-                            content={s.text}
-                            disableJustify={true}
-                            className="inline !p-0 [&_p]:inline"
-                          />
+                        <td className="px-4 py-3 text-xs sm:text-sm text-slate-800 dark:text-slate-200 align-top">
+                          <div className="flex items-start gap-2">
+                            <span className="font-bold text-slate-400 shrink-0 mt-0.5">
+                              {idx + 1}.
+                            </span>
+                            <div className="flex-1 min-w-0 space-y-2">
+                              {s.text && (s.text.replace(/<[^>]*>/g, "").trim() !== "" || s.text.includes("<img")) && (
+                                <MathText
+                                  content={s.text}
+                                  disableJustify={true}
+                                  className="break-words !p-0 [&_p]:my-0.5 [&_img]:max-w-[240px] [&_img]:h-auto [&_img]:rounded-xl [&_img]:my-1.5"
+                                />
+                              )}
+                              {(s.imageUrl || s.image_url) && (
+                                <img
+                                  src={s.imageUrl || s.image_url}
+                                  alt={`Pernyataan ${idx + 1}`}
+                                  className="max-h-40 w-auto rounded-xl border border-slate-200 dark:border-slate-700 object-contain"
+                                />
+                              )}
+                            </div>
+                          </div>
                         </td>
                         <td className="px-4 py-3 text-center">
                           <span
