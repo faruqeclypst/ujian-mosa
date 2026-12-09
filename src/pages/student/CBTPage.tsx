@@ -31,6 +31,11 @@ const CHEAT_SINGLE_PENALTY_MS = 4800;
 const CHEAT_SHORT_PEEK_MIN_MS = 1200;
 const CHEAT_SHORT_PEEK_BUDGET_MS = 10000;
 const CHEAT_MAX_PERSISTED_AGE_MS = 12 * 60 * 60 * 1000;
+// Di iOS SEB, membuka menu SEB atau overlay sistem iOS (Control Center, notifikasi)
+// dapat memicu blur/visibility hidden singkat persis seperti pindah aplikasi, padahal
+// siswa tidak pernah meninggalkan SEB. Ketidakhadiran di bawah batas ini di iOS SEB
+// dianggap interaksi SEB/sistem: tidak kena penalti dan tidak masuk anggaran intip.
+const IOS_SEB_GRACE_MS = 15000;
 
 const getCheatLeftStorageKey = (attId: string) => `cbt_left_at_${attId}`;
 const getCheatShortPeekStorageKey = (attId: string) => `cbt_short_peeks_${attId}`;
@@ -2175,7 +2180,12 @@ const CBTPage = () => {
       }
 
       persistDepartureTime();
-      startPenaltyCountdown();
+      // Countdown penalti 5 detik tidak dijalankan di iOS SEB: menu SEB yang terbuka
+      // lebih dari 5 detik akan menghukum siswa yang tidak meninggalkan aplikasi.
+      // Untuk iOS SEB penalti dinilai dari durasi ketidakhadiran saat kembali.
+      if (!isIosSeB) {
+        startPenaltyCountdown();
+      }
     };
 
     const handleReturn = async (isInitialLoadCheck = false) => {
@@ -2230,6 +2240,16 @@ const CBTPage = () => {
       }
 
       if (wasScreenOff) {
+        if (!isCheatWarningOpenRef.current) {
+          try { CheatAlert.stopAlarm(); } catch (err) { }
+        }
+        return;
+      }
+
+      // Pengecualian iOS SEB: ketidakhadiran singkat hampir selalu berasal dari menu
+      // SEB / overlay sistem iOS, bukan pindah aplikasi. Lewati tanpa penalti dan
+      // tanpa mengakumulasikannya ke anggaran intip di bawah.
+      if (isIosSeB && elapsed < IOS_SEB_GRACE_MS) {
         if (!isCheatWarningOpenRef.current) {
           try { CheatAlert.stopAlarm(); } catch (err) { }
         }

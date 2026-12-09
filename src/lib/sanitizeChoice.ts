@@ -19,9 +19,11 @@ const BULLET_CHARS = `[\\u2022\\u2023\\u25E6\\u2043\\u2219]`;
 // Jangan pernah anggap label sebelum kata sambung ("(a) dan (b)", "1) dan 2)") sebagai prefix opsi yang harus dipotong
 const CONJUNCTION_GUARD = `(?!${WS_PATTERN}+(?:dan|atau|serta|saja|maupun|&|\\/|,)\\b)`;
 
-// Penanda opsi wajib diikuti minimal 1 spasi (dan bukan digit setelah -/*).
+// Penanda opsi wajib diikuti minimal 1 spasi (dan bukan digit setelah *).
+// CATATAN: "-" sengaja BUKAN penanda bullet — di pilihan jawaban, awalan "- "
+// hampir selalu berarti nilai negatif (mis. "- x + 3", "- (a+b)"), bukan bullet.
 // Angka dalam kurung seperti "(1) dan (2)" adalah isi kombinasi pernyataan, BUKAN label opsi, sehingga dipertahankan utuh.
-const MARKER_CORE_PATTERN = `(?:(?:[a-eA-E][\\.\\)\\:\\-]|\\([a-eA-E]\\)|[1-9][\\.\\)\\:\\-])(?=${WS_PATTERN}+)${CONJUNCTION_GUARD}${WS_PATTERN}+|[-*]${WS_PATTERN}+(?![\\d.,])|${BULLET_CHARS}${WS_PATTERN}*)`;
+const MARKER_CORE_PATTERN = `(?:(?:[a-eA-E][\\.\\)\\:\\-]|\\([a-eA-E]\\)|[1-9][\\.\\)\\:\\-])(?=${WS_PATTERN}+)${CONJUNCTION_GUARD}${WS_PATTERN}+|[*]${WS_PATTERN}+(?![\\d.,])|${BULLET_CHARS}${WS_PATTERN}*)`;
 
 // Regex untuk mendeteksi awalan label opsi tunggal atau sub-item (misal: "A. ", "a. ", "B) ", "1. ", "• ")
 export const SINGLE_PREFIX_REGEX = new RegExp(`^${WS_PATTERN}*${MARKER_CORE_PATTERN}`);
@@ -35,7 +37,7 @@ export const DOUBLE_PREFIX_REGEX = new RegExp(
 );
 
 const SUBSEQUENT_LINE_MARKER_REGEX = new RegExp(
-  `(?:<p[^>]*>|<br\\s*\\/?>|\\n)[ \\t]*(?:(?:[b-eB-E2-9][\\.\\)\\:\\-]|\\([b-eB-E]\\))(?=[ \\t]+)${CONJUNCTION_GUARD}[ \\t]+|[-*][ \\t]+(?![\\d.,])|${BULLET_CHARS})`,
+  `(?:<p[^>]*>|<br\\s*\\/?>|\\n)[ \\t]*(?:(?:[b-eB-E2-9][\\.\\)\\:\\-]|\\([b-eB-E]\\))(?=[ \\t]+)${CONJUNCTION_GUARD}[ \\t]+|[*][ \\t]+(?![\\d.,])|${BULLET_CHARS})`,
   "i"
 );
 
