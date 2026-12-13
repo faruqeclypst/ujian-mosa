@@ -1,4 +1,5 @@
 import type { QuestionType } from "../pages/admin/QuestionsPage";
+import { getR2WorkerUrl } from "./storage";
 
 export interface ParsedExternalQuestion {
   id: string;
@@ -239,12 +240,17 @@ export const fetchWaygroundQuiz = async (urlOrId: string): Promise<ExternalQuizM
   const quizizzApi = `https://quizizz.com/api/main/quiz/${quizId}`;
 
   // Semua jalur dicoba paralel, yang pertama berhasil dipakai:
-  // 1) Langsung dari browser guru — API Wayground terbuka (CORS *) dan
-  //    AWS WAF di depannya hanya menantang IP datacenter, bukan koneksi
-  //    rumahan/sekolah, jadi jalur langsung justru yang paling bisa diandalkan.
-  // 2) Proxy Caddy VPS /api-quiz/ (cadangan; egress VPS sering kena WAF).
-  // 3) Proxy CORS publik sebagai jalan terakhir.
+  // 1) Proxy examku-worker (Cloudflare) /proxy?url= — egress Cloudflare
+  //    tidak kena WAF Wayground dan worker menambahkan header CORS.
+  //    Terverifikasi 2026-12-14: HTTP 200, payload kuis utuh.
+  // 2) Langsung dari browser guru — API Wayground TIDAK mengirim header
+  //    CORS, jadi jalur ini normalnya ditolak browser; tetap dicoba
+  //    barangkali kebijakan mereka berubah.
+  // 3) Proxy Caddy VPS /api-quiz/ (cadangan; egress VPS sering kena WAF,
+  //    balasannya 202 kosong).
+  // 4) Proxy CORS publik sebagai jalan terakhir (codetabs pernah down 521).
   const candidateUrls = [
+    `${getR2WorkerUrl()}/proxy?url=${encodeURIComponent(waygroundApi)}`,
     waygroundApi,
     quizizzApi,
     `/api-quiz/${quizId}`,
